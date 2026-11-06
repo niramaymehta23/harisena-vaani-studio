@@ -110,7 +110,7 @@ def _progress_printer(as_json: bool):
     def show(event: dict) -> None:
         if as_json:
             print("ASR_EVENT " + json.dumps(event), flush=True)
-        elif event["stage"] in {"translating", "summarizing"}:
+        elif event["stage"] in {"translating", "summarizing", "describing", "clipping"}:
             print(f"  {event['stage']} {event['done']}/{event['total']}", flush=True)
 
     return show
@@ -156,3 +156,58 @@ def summarize_main() -> None:
     parser.add_argument("--progress-json", action="store_true", help=argparse.SUPPRESS)
     parser.set_defaults(tone="spoken", style_note="", glossary=None, limit=None)
     _run(parser, translate=False, summarize=True)
+
+
+def _channel_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--channel",
+        type=Path,
+        help="Text file describing the channel, its audience and style (default: channel.md in the project folder, "
+        "if there). See channel.example.md",
+    )
+    parser.add_argument("--style-note", default="", help="Extra context for this recording")
+    parser.add_argument("--llm-model", help=f"Gemini model to use (default {DEFAULT_GEMINI_MODEL})")
+    parser.add_argument("--label", help="The --label the translation was made with, if any; also tags the output")
+    parser.add_argument("--progress-json", action="store_true", help=argparse.SUPPRESS)
+
+
+def youtube_main() -> None:
+    from .publish_common import read_text_file
+    from .youtube import run_youtube
+
+    parser = argparse.ArgumentParser(
+        description="Write a YouTube title, description, chapters and tags from a recording's English translation"
+    )
+    parser.add_argument(
+        "transcript", type=Path, help="The <name>.<model>.json file of a transcription run, or its folder"
+    )
+    _channel_arguments(parser)
+    parser.add_argument(
+        "--footer",
+        type=Path,
+        help="Text added word for word to the end of every description, e.g. links (default: youtube_footer.txt "
+        "in the project folder, if there)",
+    )
+    args = parser.parse_args()
+    try:
+        transcript = resolve_transcript(args.transcript)
+        channel, channel_path = read_text_file(args.channel, "channel.md")
+        footer, _ = read_text_file(args.footer, "youtube_footer.txt")
+        llm = GeminiLLM(args.llm_model)
+        print(f"Writing YouTube metadata with {llm.describe()}", flush=True)
+        if channel_path:
+            print(f"Channel profile: {channel_path}", flush=True)
+        paths = run_youtube(
+            transcript,
+            llm,
+            channel=channel,
+            footer=footer,
+            style_note=args.style_note,
+            label=args.label,
+            progress=_progress_printer(args.progress_json),
+        )
+    except STAGE_ERRORS as error:
+        parser.exit(1, f"Error: {error}\n")
+    print("Done:")
+    for output in paths.values():
+        print(f"  {output}")

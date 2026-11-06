@@ -1,0 +1,10 @@
+# Channel profile
+
+Copy this file to `channel.md` (kept out of Git) and describe your channel. `python youtube.py` shows it to the model so titles and descriptions fit the channel.
+
+- **Channel:** NAME, what it posts.
+- **Audience:** who watches, what language they're comfortable in, what they come for.
+- **Speakers:** names and how to refer to them (titles, honorifics), spelled the way the channel spells them.
+- **Title style:** e.g. sentence case, no emojis, always include the speaker's name, examples of titles that worked.
+- **Description style:** e.g. warm and respectful, first person plural, mention the event and place if known.
+- **Words to spell a fixed way:** e.g. Vachanamrut, satsang.
