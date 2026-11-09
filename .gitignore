@@ -22,18 +22,16 @@ dist/
 *.pem
 *.key
 .DS_Store
-recordings/*
-# The correction dictionary the web app builds from your fixes, and its audio clips.
-dictionary.json
-dictionary-clips/
-# Your channel profile and YouTube description footer (copy the .example files to start).
-channel.md
-youtube_footer.txt
-transcripts/*
-plots/*
-!recordings/.gitkeep
-!transcripts/.gitkeep
-!plots/.gitkeep
+# Everything private lives in data/: recordings, transcripts, channel.md, youtube_footer.txt and the correction
+# dictionary. Only the empty folder is shared. The root entries catch files left in the old places.
+data/*
+!data/.gitkeep
+/recordings/
+/transcripts/
+/channel.md
+/youtube_footer.txt
+/dictionary.json
+/dictionary-clips/
 # Model weights and local exports should never be committed accidentally.
 *.safetensors
 *.pt
