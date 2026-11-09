@@ -1,4 +1,4 @@
-"""YouTube metadata stage, with a scripted stand-in for the language model."""
+"""The YouTube metadata stage, with a scripted stand-in for the language model."""
 
 import json
 import tempfile
@@ -7,8 +7,8 @@ from pathlib import Path
 
 from asr.llm import Completion
 from asr.publish_common import line_index, numbered_lines
+from asr.youtube import add_to_summary, full_description, run_youtube
 from asr.youtube import finalize as finalize_youtube
-from asr.youtube import full_description, run_youtube
 
 
 class FakeLLM:
@@ -64,9 +64,6 @@ class TestHelpers(unittest.TestCase):
         text = numbered_lines(segments, 1, 2)
         self.assertTrue(text.startswith("#2 [00:21-00:41] English line 2."))
         self.assertNotIn("</translation>", text)
-
-
-
 
 
 class TestYouTube(RunBase):
@@ -141,3 +138,18 @@ class TestYouTube(RunBase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestAddToSummary(unittest.TestCase):
+    def test_title_and_description_come_before_the_first_section(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "talk.summary.md"
+            path.write_text("# Talk\n\n> Source\n\n## Overview\n\nWords\n", encoding="utf-8")
+            meta = {"titles": ["Best", "Other"], "tags": ["a", "b"]}
+            add_to_summary(path, meta, "The description")
+            text = path.read_text(encoding="utf-8")
+        self.assertLess(text.index("## YouTube title"), text.index("## Overview"))
+        self.assertIn("Best", text)
+        self.assertIn("- Other", text)
+        self.assertIn("The description", text)
+        self.assertIn("a, b", text)

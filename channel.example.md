@@ -1,6 +1,8 @@
 # Channel profile
 
-Copy this file to `channel.md` (kept out of Git) and describe your channel. `python youtube.py` shows it to the model so titles and descriptions fit the channel.
+Copy this file to `channel.md` (kept out of Git) and describe your channel. The translation uses it to spell names and
+terms, and the Summary & YouTube step uses it so titles and descriptions fit the channel.
+Changing it means the next translation starts again from the beginning, so the new spellings are used throughout.
 
 - **Channel:** NAME, what it posts.
 - **Audience:** who watches, what language they're comfortable in, what they come for.
