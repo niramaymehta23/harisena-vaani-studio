@@ -22,10 +22,11 @@ dist/
 *.pem
 *.key
 .DS_Store
-# Everything private lives in data/: recordings, transcripts, channel.md, youtube_footer.txt and the correction
-# dictionary. Only the empty folder is shared. The root entries catch files left in the old places.
+# Everything private lives in data/: recordings, transcripts, youtube_footer.txt and the correction dictionary.
+# Only the folder and the Harisena channel profile are shared. The root entries catch files left in the old places.
 data/*
 !data/.gitkeep
+!data/channel.md
 /recordings/
 /transcripts/
 /plots/
