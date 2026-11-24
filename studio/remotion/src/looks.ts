@@ -3,7 +3,10 @@ import { loadFont as loadBricolage } from "@remotion/google-fonts/BricolageGrote
 import { loadFont as loadInstrument } from "@remotion/google-fonts/InstrumentSerif";
 import { loadFont as loadManrope } from "@remotion/google-fonts/Manrope";
 import { loadFont as loadPlayfair } from "@remotion/google-fonts/PlayfairDisplay";
+import { loadFont as loadPixelify } from "@remotion/google-fonts/PixelifySans";
 import { loadFont as loadJakarta } from "@remotion/google-fonts/PlusJakartaSans";
+import { loadFont as loadSilkscreen } from "@remotion/google-fonts/Silkscreen";
+import { loadFont as loadSpaceGrotesk } from "@remotion/google-fonts/SpaceGrotesk";
 import type { LookName } from "./types";
 
 const latin = { subsets: ["latin" as const] };
@@ -16,6 +19,9 @@ const playfair = loadPlayfair("normal", { weights: ["800"], ...latin });
 loadPlayfair("italic", { weights: ["700"], ...latin });
 const manrope = loadManrope("normal", { weights: ["700", "800"], ...latin });
 const bricolage = loadBricolage("normal", { weights: ["800"], ...latin });
+const pixelify = loadPixelify("normal", { weights: ["700"], ...latin });
+const silkscreen = loadSilkscreen("normal", { weights: ["400"], ...latin });
+const grotesk = loadSpaceGrotesk("normal", { weights: ["700"], ...latin });
 
 export type Font = {
   family: string;
@@ -153,6 +159,41 @@ export const LOOKS: Record<LookName, Look> = {
     },
     caption: { family: jakarta.fontFamily, weight: 800, tracking: "-0.01em" },
     icon: "duotone",
+  },
+  // Light pixel art, like an old storybook game in daylight: a cream ground with a faint grid, stepped clouds and
+  // green pixel hills, soft blue and sunny yellow blocks with hard square shadows, a pixel face for headlines and a
+  // clean grotesk for reading.
+  pixel: {
+    name: "pixel",
+    dark: false,
+    ground: "#f5f0df",
+    ink: "#2c3a55",
+    soft: "#76809a",
+    accent: "#e5733a",
+    accent2: "#7fbde3",
+    accent3: "#f5c74f",
+    onAccent: "#fffaf0",
+    hotOnVideo: "#ffd166",
+    display: {
+      family: pixelify.fontFamily,
+      weight: 700,
+      tracking: "-0.01em",
+      wide: 0.6,
+    },
+    flair: {
+      family: pixelify.fontFamily,
+      weight: 700,
+      scale: 1.06,
+    },
+    body: { family: grotesk.fontFamily, weight: 700, tracking: "-0.015em" },
+    label: {
+      family: silkscreen.fontFamily,
+      weight: 400,
+      upper: true,
+      tracking: "0.08em",
+    },
+    caption: { family: jakarta.fontFamily, weight: 800, tracking: "-0.01em" },
+    icon: "fill",
   },
 };
 

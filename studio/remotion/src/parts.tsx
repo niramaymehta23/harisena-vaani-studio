@@ -110,8 +110,12 @@ const clean = (word: string) =>
   word.replace(/[^\p{L}\p{N}'’-]/gu, "").toLowerCase();
 
 // Which words of `text` belong to an emphasised phrase, matching whole phrases in order.
+// Words of on-screen text. A non-breaking space keeps words together as one ("1\u00a0yojan\u00a0="), so a line never
+// starts with a stray symbol.
+const WORD_GAP = /[^\S\u00a0]+/;
+
 export const emphasisMask = (text: string, emphasis: string[] = []) => {
-  const words = text.split(/\s+/).map(clean);
+  const words = text.split(WORD_GAP).map(clean);
   const mask = words.map(() => false);
   for (const phrase of emphasis) {
     const parts = phrase.split(/\s+/).map(clean).filter(Boolean);
@@ -153,20 +157,27 @@ export const Words: React.FC<{
   const mask = emphasisMask(text, emphasis);
   // Shrink if the longest word wouldn't fit across the room the graphic has.
   const room = full.w - pad.left - pad.right;
-  const longest = Math.max(...text.split(/\s+/).map((word) => word.length));
+  const longest = Math.max(...text.split(WORD_GAP).map((word) => word.length));
   const fitted = Math.min(
     size,
     (room * 0.95) / (longest * (look.display.wide ?? 0.7)),
   );
-  const strips = strip && (look.name === "paper" || look.name === "editorial");
-  const stripFill = look.name === "paper" ? look.accent3 : look.ink;
-  const stripInk = look.name === "paper" ? look.ink : look.ground;
+  const strips =
+    strip &&
+    (look.name === "paper" ||
+      look.name === "editorial" ||
+      look.name === "pixel");
+  // pixel sets its lines on sunny yellow blocks, like the text boxes of an old game
+  const stripFill =
+    look.name === "paper" || look.name === "pixel" ? look.accent3 : look.ink;
+  const stripInk =
+    look.name === "paper" || look.name === "pixel" ? look.ink : look.ground;
   const hotColour = look.accent;
   const wipe = interpolate(frame, [start, start + 10], [0, 100], {
     ...clamp,
     easing: OUT,
   });
-  const words = text.split(/\s+/).map((word, index) => {
+  const words = text.split(WORD_GAP).map((word, index) => {
     const at = start + index * perWord;
     const hot = mask[index];
     const land = interpolate(frame, [at, at + 8], [0, 1], {
@@ -207,7 +218,8 @@ export const Words: React.FC<{
         textAlign: align,
         textWrap: "balance", // even lines, never one word left alone on the last
         textShadow: strips ? undefined : look.glow?.(look.accent),
-        rotate: strips ? "-1.5deg" : undefined,
+        // pixel art stays square to the grid
+        rotate: strips && look.name !== "pixel" ? "-1.5deg" : undefined,
       }}
     >
       {strips ? (
@@ -223,7 +235,9 @@ export const Words: React.FC<{
             filter:
               look.name === "paper"
                 ? "drop-shadow(0 6px 6px rgba(42,34,24,0.25))"
-                : "drop-shadow(6px 6px 0 rgba(0,0,0,0.25))",
+                : look.name === "pixel"
+                  ? `drop-shadow(8px 8px 0 ${look.accent2})`
+                  : "drop-shadow(6px 6px 0 rgba(0,0,0,0.25))",
           }}
         >
           {words}
@@ -267,7 +281,9 @@ const Illustration: React.FC<{ name: string; size: number }> = ({
   const shadow =
     look.name === "editorial"
       ? `drop-shadow(${size * 0.03}px ${size * 0.04}px 0 rgba(0,0,0,0.2))`
-      : `drop-shadow(0 ${size * 0.03}px ${size * 0.05}px rgba(0,0,0,0.3))`;
+      : look.name === "pixel"
+        ? `drop-shadow(${size * 0.035}px ${size * 0.035}px 0 rgba(44,58,85,0.22))`
+        : `drop-shadow(0 ${size * 0.03}px ${size * 0.05}px rgba(0,0,0,0.3))`;
   return (
     <Img
       src={staticFile(`pictures/${name}.png`)}
@@ -324,6 +340,11 @@ export const Sticker: React.FC<{
       "duotone",
       look.ink,
       `${outline(look.ground)} drop-shadow(${size * 0.035}px ${size * 0.035}px 0 ${colour})`,
+    ],
+    pixel: [
+      "fill",
+      colour,
+      `${outline("#fffaf0")} drop-shadow(${size * 0.05}px ${size * 0.05}px 0 rgba(44,58,85,0.25))`,
     ],
   };
   const [weight, ink, filter] = styles[look.name];
@@ -462,6 +483,15 @@ export const Badge: React.FC<{
       { backgroundColor: hot ? look.accent : look.accent3 },
       look.onAccent,
     ],
+    // a square pixel tile with a hard shadow
+    pixel: [
+      {
+        backgroundColor: hot ? look.accent : "#fffaf0",
+        border: `${Math.max(2, size * 0.05)}px solid ${look.ink}`,
+        boxShadow: `${size * 0.07}px ${size * 0.07}px 0 ${look.accent2}`,
+      },
+      hot ? look.onAccent : look.ink,
+    ],
   };
   const [style, ink] = styles[look.name];
   return (
@@ -470,7 +500,7 @@ export const Badge: React.FC<{
         width: size,
         height: size,
         flexShrink: 0,
-        borderRadius: "50%",
+        borderRadius: look.name === "pixel" ? 0 : "50%",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",

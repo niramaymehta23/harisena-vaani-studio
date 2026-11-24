@@ -7,6 +7,9 @@ export const useLook = () => useContext(LookContext);
 
 // Whether the graphic being drawn shares the screen with the speaker's video, and so has less room.
 export const SplitContext = createContext(false);
+// Whether the graphic being drawn keeps the captions off (`"captions": false`), so it may use their part of the frame.
+// Reserving it anyway left a full-screen graphic sitting high, with an empty band below it.
+export const QuietContext = createContext(false);
 // Names of the clip's generated illustrations; a sticker with one of these names draws the picture, not an icon.
 export const PicturesContext = createContext<string[]>([]);
 
@@ -52,13 +55,18 @@ export const frameGeometry = (width: number, height: number) => {
 export const useLayout = () => {
   const { width, height } = useVideoConfig();
   const split = useContext(SplitContext);
+  const quiet = useContext(QuietContext);
   const geometry = frameGeometry(width, height);
+  const pad = split ? geometry.splitPad : geometry.fullPad;
   return {
     ...geometry,
     split,
     // Graphics in a split scene are drawn a little smaller so they fit their part.
     unit: geometry.unit * (split ? (geometry.vertical ? 0.9 : 0.95) : 1),
-    pad: split ? geometry.splitPad : geometry.fullPad,
+    // With no captions, the bottom margin matches the top one: the content centres in the frame's open area.
+    pad: quiet
+      ? { ...pad, bottom: geometry.vertical ? 300 : geometry.fullPad.top }
+      : pad,
   };
 };
 

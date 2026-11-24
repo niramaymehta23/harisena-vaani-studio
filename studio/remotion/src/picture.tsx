@@ -31,15 +31,19 @@ const mixHex = (a: string, b: string, t: number) => {
 };
 
 // [far, near] colours for land and buildings, and for water, in each look.
+// Every look keeps to light near colours: a dark near colour (engraving's dark brown, paper's deep teal) filled the
+// lower part of every picture scene with a heavy block, against the light looks.
 const LAND: Record<string, [string, string]> = {
-  paper: ["#b5d2c4", "#1f5d5a"],
-  engraving: ["#d3c6a6", "#4a4134"],
+  paper: ["#c6ded1", "#6fa89a"],
+  engraving: ["#e0d6bf", "#a8936c"],
   editorial: ["#cfe0cf", "#4f8a74"],
+  pixel: ["#e2f1d5", "#a6d493"],
 };
 const WATER: Record<string, [string, string]> = {
-  paper: ["#a6dad6", "#256f6c"],
+  paper: ["#b4e0dc", "#62aaa5"],
   engraving: ["#d8d9cc", "#8a9c9a"],
   editorial: ["#c4dfe9", "#4f8fa8"],
+  pixel: ["#dcf0f9", "#9ccbe8"],
 };
 
 const shade = (look: Look, depth: number, water = false) => {
@@ -205,7 +209,10 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
   const { width, height } = useVideoConfig();
   const u = Math.min(width, height) / 1080;
   const vertical = height > width;
-  const floor = height * (vertical ? 0.74 : 0.86);
+  const block = Math.round(12 * u); // the size of one pixel of scenery in the pixel look
+  // The ground line sits at the same share of the height in both frames. In a wide frame it used to sit at 86%, which
+  // put the palace front and the nearest hills inside the caption wash, so they showed as a faded ghost band.
+  const floor = height * 0.74;
   // Shadows and glows are SVG filters, not CSS drop-shadow: Chrome rasterises CSS filters on SVG groups unreliably
   // while rendering, so whole layers vanished for single frames.
   const shadow = "url(#pc-shadow)";
@@ -261,8 +268,9 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
                 key={`c${k}`}
                 d={clouds(
                   width,
-                  (90 + k * 60) * u,
-                  (70 - k * 14) * u,
+                  // a wide frame's title sits higher, so its cloud bank stays thinner and clear of the words
+                  (vertical ? 90 + k * 60 : 26 + k * 34) * u,
+                  (vertical ? 70 - k * 14 : 46 - k * 8) * u,
                   k * 30 + ((frame * (k + 1) * 0.3) % 160),
                 )}
                 fill={mixHex(
@@ -305,7 +313,8 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
           y={floor}
           width={width}
           height={height - floor}
-          fill={shade(look, 0.9)}
+          // a mid shade: the near colour filled a quarter of the frame with one heavy block under the arch
+          fill={shade(look, 0.55)}
         />
         {[0, 1, 2].map((k) => (
           <path
@@ -378,12 +387,13 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
     >
       <defs>
         <filter id="pc-shadow" x="-10%" y="-20%" width="120%" height="140%">
+          {/* pixel: a crisp one-block edge, since a soft shadow pixelates into grey ghost bands */}
           <feDropShadow
             dx={0}
-            dy={-8 * u}
-            stdDeviation={6 * u}
-            floodColor="#000000"
-            floodOpacity={0.28}
+            dy={look.name === "pixel" ? -block : -8 * u}
+            stdDeviation={look.name === "pixel" ? 0 : 6 * u}
+            floodColor={look.name === "pixel" ? look.ink : "#000000"}
+            floodOpacity={look.name === "pixel" ? 0.14 : 0.28}
           />
         </filter>
         <filter id="pc-glow-arch" x="-20%" y="-20%" width="140%" height="140%">
@@ -397,8 +407,25 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
         <filter id="pc-glow-flame" x="-200%" y="-100%" width="500%" height="300%">
           <feDropShadow dx={0} dy={0} stdDeviation={9 * u} floodColor={look.accent3} />
         </filter>
+        {/* pixel: the scenery is sampled once per block and each sample grown to fill its block, so the layered
+            land reads as pixel art */}
+        <filter
+          id="pc-pixel"
+          x={0}
+          y={0}
+          width={width}
+          height={height}
+          filterUnits="userSpaceOnUse"
+          primitiveUnits="userSpaceOnUse"
+        >
+          <feFlood x={block / 2} y={block / 2} width={1} height={1} floodColor="#000" />
+          <feComposite width={block} height={block} />
+          <feTile result="grid" />
+          <feComposite in="SourceGraphic" in2="grid" operator="in" />
+          <feMorphology operator="dilate" radius={block / 2} />
+        </filter>
       </defs>
-      {art}
+      {look.name === "pixel" ? <g filter="url(#pc-pixel)">{art}</g> : art}
     </svg>
   );
 };
@@ -471,7 +498,8 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
             left: 0,
             right: 0,
             bottom: captionBottom - 80 * unit,
-            height: 340 * unit,
+            // a wide frame's captions take less height; a shorter wash leaves the scenery's lower details clean
+            height: (vertical ? 340 : 290) * unit,
             background: `linear-gradient(transparent, ${look.ground}d9 32%, ${look.ground}d9 68%, transparent)`,
           }}
         />
@@ -611,6 +639,17 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
                   ? `${3 * unit}px solid ${look.ink}`
                   : undefined,
               boxShadow: `0 ${8 * unit}px ${18 * unit}px rgba(0,0,0,0.25)`,
+              // pixel: a square speech box, square to the grid, with a hard shadow
+              ...(look.name === "pixel"
+                ? {
+                    rotate: "0deg",
+                    borderRadius: 0,
+                    color: look.ink,
+                    backgroundColor: "#fffaf0",
+                    border: `${5 * unit}px solid ${look.ink}`,
+                    boxShadow: `${9 * unit}px ${9 * unit}px 0 ${look.accent2}`,
+                  }
+                : {}),
             }}
           >
             {chip.text}

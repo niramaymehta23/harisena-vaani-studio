@@ -17,6 +17,7 @@ import {
   frameGeometry,
   LookContext,
   PicturesContext,
+  QuietContext,
   SplitContext,
   useLook,
   type Rect,
@@ -24,6 +25,30 @@ import {
 import type { CaptionPage, ClipProps, Scene } from "./types";
 
 const MOVE_FRAMES = 12; // how long the video takes to move between full screen, its part of a split and hidden
+const SOFT_OUT_SECONDS = 0.4; // around a join, his video blurs away this long as the covering graphic comes in
+const SOFT_IN_SECONDS = 0.7; // and comes back into focus over this long after it
+
+// How blurred his video is around a join (0 sharp, 1 fully soft): it softens as it leaves for the full-screen graphic
+// that covers the join and sharpens again as it returns, so the cut in the recording reads as a gentle change.
+const softness = (scenes: Scene[], joins: number[], now: number) => {
+  let soft = 0;
+  for (const join of joins) {
+    const cover = scenes.find(
+      (s) =>
+        s.type !== "speaker" &&
+        s.layout !== "split" &&
+        s.from < join &&
+        join < s.to,
+    );
+    if (!cover) continue;
+    if (now >= cover.from && now < cover.from + SOFT_OUT_SECONDS) {
+      soft = Math.max(soft, (now - cover.from) / SOFT_OUT_SECONDS);
+    } else if (now >= cover.to && now < cover.to + SOFT_IN_SECONDS) {
+      soft = Math.max(soft, 1 - (now - cover.to) / SOFT_IN_SECONDS);
+    }
+  }
+  return soft;
+};
 
 type Place = "full" | "half" | "hidden";
 
@@ -47,9 +72,11 @@ const SpeakerVideo: React.FC<{
   scenes: Scene[];
   index: number;
   sceneFrame: number;
-}> = ({ scenes, index, sceneFrame }) => {
+  joins: number[];
+}> = ({ scenes, index, sceneFrame, joins }) => {
   const look = useLook();
   const { width, height, fps } = useVideoConfig();
+  const soft = softness(scenes, joins, useCurrentFrame() / fps);
   const g = frameGeometry(width, height);
   const rects = { full: g.stage, half: g.half, hidden: g.hidden };
   const scene = scenes[index];
@@ -84,12 +111,15 @@ const SpeakerVideo: React.FC<{
       paper: 44,
       engraving: 64,
       editorial: 0,
+      pixel: 52,
     }[look.name] *
     u *
     framed;
   const top = g.vertical
     ? inset +
-      (look.name === "paper" || look.name === "engraving"
+      (look.name === "paper" ||
+      look.name === "engraving" ||
+      look.name === "pixel"
         ? 150 * u * framed
         : 0)
     : inset;
@@ -109,6 +139,16 @@ const SpeakerVideo: React.FC<{
       borderRadius: g.vertical
         ? `0 0 ${80 * u * framed}px ${80 * u * framed}px`
         : `0 ${80 * u * framed}px ${80 * u * framed}px 0`,
+    },
+    // pixel: a thick square ink border with a hard soft-blue shadow, like a window in an old game
+    pixel: {
+      border: `${10 * u * framed}px solid ${look.ink}`,
+      // only while framed, so the full-screen video keeps its own soft shadow
+      ...(framed > 0
+        ? {
+            boxShadow: `${16 * u * framed}px ${16 * u * framed}px 0 ${look.accent2}`,
+          }
+        : {}),
     },
   }[look.name];
   // In a Short, the band's top and bottom edges fade into the blurred copy while he is full screen.
@@ -159,6 +199,8 @@ const SpeakerVideo: React.FC<{
             objectPosition: `${focus * 100}% 30%`,
             scale: `${zoom}`,
             transformOrigin: `${focus * 100}% 30%`,
+            filter: soft > 0 ? `blur(${28 * soft * g.unit}px)` : undefined,
+            opacity: 1 - 0.35 * soft,
           }}
         />
         {/* darkens the bottom of the full-screen video, so the captions read without a box */}
@@ -283,13 +325,14 @@ const repeats = (scene: Scene, captions: CaptionPage[], now: number) => {
   }
   // The other way round too: when the caption says most of what the graphic's big words show, the same sentence
   // would be on screen twice (a headline "Without a second thought" over the caption "Without a second thought, the
-  // boy took off the gold chain…"), so the caption steps aside. Only words that carry meaning are counted.
+  // boy took off the gold chain…"), so the caption steps aside. Only words that carry meaning are counted, and only
+  // the big words: counting a sub-line too let a caption repeat the headline in full ("probably worth thousands of
+  // rupees" under "Worth thousands of rupees", whose sub was "An extremely expensive shawl").
   const main = wordsOf(
     [
       "headline" in scene ? scene.headline : "",
       "text" in scene ? scene.text : "",
       scene.type === "picture" ? (scene.title ?? "") : "",
-      "sub" in scene ? (scene.sub ?? "") : "",
     ].join(" "),
   ).filter(meaningful);
   const heard = new Set(said);
@@ -312,6 +355,7 @@ const ClipBody: React.FC<ClipProps> = ({
   captions,
   hasAudio,
   hasVideo,
+  joins,
 }) => {
   const { fps, width, height } = useVideoConfig();
   const vertical = height > width;
@@ -327,7 +371,12 @@ const ClipBody: React.FC<ClipProps> = ({
     <AbsoluteFill>
       <Backdrop beat={index} beatFrame={sceneFrame} />
       {hasVideo ? (
-        <SpeakerVideo scenes={scenes} index={index} sceneFrame={sceneFrame} />
+        <SpeakerVideo
+          scenes={scenes}
+          index={index}
+          sceneFrame={sceneFrame}
+          joins={joins ?? []}
+        />
       ) : null}
       {scenes.map((scene) => {
         const from = Math.round(scene.from * fps);
@@ -352,15 +401,19 @@ const ClipBody: React.FC<ClipProps> = ({
                     beat={index_of(scene)}
                     frames={frames}
                     split={hasVideo && scene.layout === "split"}
+                    art={!!scene.art?.length}
                   />
                 )}
-                <GraphicView scene={scene} frames={frames} />
+                <QuietContext.Provider value={scene.captions === false}>
+                  <GraphicView scene={scene} frames={frames} />
+                </QuietContext.Provider>
               </SplitContext.Provider>
             )}
           </Sequence>
         );
       })}
-      {repeats(active, captions, now) ? null : (
+      {repeats(active, captions, now) ||
+      (active.type !== "speaker" && active.captions === false) ? null : (
         <Captions
           pages={captions}
           onVideo={

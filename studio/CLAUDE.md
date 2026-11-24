@@ -111,14 +111,33 @@ which moves each graphic and each row to its words; the storyboard check warns a
 second early. The English is translated from Gujarati, so word order within a sentence can't be matched more closely
 than that.
 
-**Style.** Every storyboard names one `style`, the clip's art direction. Vary it across a talk's clips, matching the
-clip's mood:
+**Style.** Every storyboard names one `style`, the clip's art direction. Choose it yourself, never ask the user: read
+the clip (its story, its message, the things he speaks about) and pick the look from the nine below that suits it best.
+The user changes it afterwards if they don't like it. Vary it across a talk's clips, matching each clip's mood:
 
 | Style | Mood |
 | --- | --- |
 | `paper` | Warm and handmade: torn paper sheets and cut-paper petals. Friendly, for stories and analogies |
 | `engraving` | Classic print: ivory, fine guilloché lines, a drawn ornamental frame, a serif. Weighty, for scripture and quotes |
 | `editorial` | Flat and bold: warm cream with Swiss blocks of orange, mustard and soft blue, deep green type. Clear, for lists and explanations |
+| `pixel` | Light pixel art: cream ground with a dot grid, stepped white clouds, green pixel hills, square sunny-yellow text blocks and hard soft-blue shadows. Playful, for fables, puzzles and vivid images |
+| `folk` * | Indian folk painting (Pichwai, Madhubani): cream ground, fine outlines, lotus and cow motifs, soft pastel pink, green and gold. Devotional, for Krishna, Bhagwan and palace stories, and scripture |
+| `watercolour` * | Storybook watercolour: soft washes and loose ink lines, like a children's picture book. Gentle, for story clips |
+| `riso` * | Risograph print: grainy two-ink prints (such as pink and teal on cream) with a slight misregister. Fresh for teenagers, for punchy agnas and modern-life examples |
+| `sketchbook` * | Notebook doodles: pencil and marker on lined cream paper, like class notes. For analogies, lists and step-by-step reasoning |
+| `clay` * | Soft clay: pastel 3D pictures that look like clay models. Playful, for light humour and everyday objects |
+
+\* Not built yet. The first clip that picks one builds it, the way `pixel` was built for its first clip: a look in
+`remotion/src/looks.ts` (fonts, colours, its backdrop in `backdrops.tsx`, and its entry in every per-look map in
+`Clip.tsx`, `parts.tsx`, `picture.tsx` and `accents.tsx`), the `LookName` type in `types.ts`, and `STYLES`,
+`PICTURE_STYLES` and `LOOK_GROUNDS` in `tools/studio.py`. Every existing look must render exactly as before.
+
+**Same story, same look.** Clips that tell the same story or show the same things (a Short and a long clip of the
+same Akbar and Birbal story, two clips with the same mango and gold chain) share one style and the same pictures, so
+the shawl or the mango looks the same wherever it appears. Pictures are kept per style in the talk's `pictures/`, so
+give them the same names and they are reused. Clips about different things should look different: vary the style, and
+further new looks are welcome, built in `remotion/src/looks.ts` and kept light. Don't reuse a look just because it
+exists, and don't avoid an unbuilt one because building it is work.
 
 All looks are light. The user found dark looks, and a neon one most of all, wrong for a spiritual talk: keep to greens,
 pastels, creams, beige, oranges and soft blues. The user likes the engraving look best so far (rich paper texture, fine
@@ -197,8 +216,14 @@ where they add something, such as the first statement of an idea, the structure 
 Don't leave the same graphic up longer than the idea lasts. Open on a graphic hook. With no video, every scene is a
 graphic.
 
-**Stay true to the talk.** Every word on screen must come from what is said in the clip. Never add a teaching, a claim
-or a fact he didn't state. Keep names and terms as `../data/channel.md` spells them, including in captions you describe.
+**Stay true to the talk.** Everything on screen must come from what is said in the clip. Never add a teaching, a claim
+or a fact he didn't state.
+
+**Say it whole on screen.** On-screen text is not a transcript: word it so it reads as a complete thought on its own.
+Swap "it", "this", "that" and "those" for what they mean, tighten, or join two lines into one: he says "God knows its
+worth; we don't", the screen says "God knows the worth of a soul. We don't." Keep his meaning and his strongest words;
+the liberty is in the wording, never in the teaching. Captions stay his translated words. `align` only finds a graphic
+whose words he actually says, so time a reworded one by hand to the moment he says that idea, never before it. Keep names and terms as `../data/channel.md` spells them, including in captions you describe.
 Follow its upasana section: never present the guru parampara differently from it. Keep "Swamiji" and "Guruhari" as
 said: never expand them into a full name on screen or in a title, because the audience knows who is meant. This needs
 no flag.
@@ -236,7 +261,8 @@ this for every frame:
 - **The speaker.** His face is in frame (fix with `focus`), framed with breathing room, and on screen for 60-75%.
 
 The captions hide themselves while a graphic shows the same words, or while they say most of the graphic's big words,
-so a sentence is never on screen twice. Fix the storyboard,
+so a sentence is never on screen twice. A graphic with `"captions": false` hides them for as long as it is up: use it
+where the caption would contradict the graphic or crowd it. Fix the storyboard,
 or the code when it is the design, and preview again until every frame passes. A long clip's full render is costly, so
 fix things here.
 
@@ -258,6 +284,11 @@ every later talk benefits, and tell them you did.
 - `prepare` cuts any silence over 5s out of a clip (he drinks water, waits for the hall), keeping half a second each
   side; the cut is a join like any other, so cover it with a graphic. The sound comes from the video's own soundtrack
   when there is a video: a separate audio download can be offset from the picture.
+- At each join the two pieces keep a short breath of his real pause and their sound blends over 0.2s, so it sounds
+  like a pause in his speech, not a jump. His video blurs away into the graphic that covers the join and comes back
+  into focus after it. Give the covering graphic enough time (2s or more) for that to read as calm.
+- If the translation has a mistake the user corrects (a fact reversed, a number that contradicts itself), fix the
+  text in the talk's `source/` SRT and rebuild `lines.txt` before `prepare`, so the captions carry the correction.
 - Cuts land on real pauses, but they are found from audio levels, so a cut could still clip a word. `clips.md` says so
   when a cut didn't land on a clear pause.
 - The SRT only has timing for chunks of speech, so caption and sentence times inside a chunk are estimates. Captions can

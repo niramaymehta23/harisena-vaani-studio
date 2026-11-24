@@ -153,7 +153,11 @@ const Hook: React.FC<Props<HookScene>> = ({ scene, frames }) => {
 // One idea in a few words, as big as the frame allows: the quick beats between longer scenes.
 const Punch: React.FC<Props<PunchScene>> = ({ scene, frames }) => {
   const look = useLook();
-  const { unit } = useLayout();
+  const { unit, split, vertical } = useLayout();
+  // Beside the video in a wide frame the column is narrow: full size stacked one word a line up to the frame's edge.
+  const narrow = split && !vertical;
+  // A longer line under stickers runs three lines deep at full size and pushes its sub-line down into the captions.
+  const crowded = scene.text.length > 16 && !!scene.art?.length && !split;
   return (
     <Stage frames={frames} align="center" aside={!!scene.art?.length}>
       <Picture
@@ -165,7 +169,7 @@ const Punch: React.FC<Props<PunchScene>> = ({ scene, frames }) => {
         text={scene.text}
         perWord={5}
         start={3}
-        size={170 * unit}
+        size={(narrow ? 124 : 170) * (crowded ? 0.8 : 1) * unit}
         align="center"
         lineHeight={0.98}
         strip
@@ -245,11 +249,20 @@ const Quote: React.FC<Props<QuoteScene>> = ({ scene, frames }) => {
 
 // An analogy as a clean table: what is on the left leads to what is on the right, row by row, and the last row — the
 // point — is set in the accent colour.
+// Words that may wrap only between words, never inside one (a browser breaks "Two-wheeler" after its hyphen).
+const unbroken = (text: string) =>
+  text.split(" ").map((word, index) => (
+    <React.Fragment key={index}>
+      {index ? " " : ""}
+      <span style={{ whiteSpace: "nowrap" }}>{word}</span>
+    </React.Fragment>
+  ));
+
 const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
   const look = useLook();
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { unit, split, full, pad } = useLayout();
+  const { unit, split, full, pad, vertical } = useLayout();
   const pictures = React.useContext(PicturesContext);
   const reveals = revealFrames(scene.rows, scene.from, frames, fps);
   const widest = Math.max(
@@ -266,27 +279,76 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
     (scene.rows.some((row) => row.icon) ? 1 : 0);
   // The type also has to fit the width there is: both sides keep room for about nine characters a line beside their
   // icons and the arrow, so words don't stack one per line in a narrow split.
+  // The two word columns share the width by how long their longest entries are (within 30-60% for the left), so
+  // short words on one side give the other side room. Columns the table doesn't use are left out, so their gaps
+  // don't squeeze the words.
+  const longest = (side: "left" | "right") =>
+    Math.max(...scene.rows.map((row) => row[side].length));
+  // A single word never breaks across lines (a hyphenated "Two-wheeler" split at its hyphen reads as two words), so
+  // each side's column also has to hold its longest word: about 0.62 of the type size a letter, with each word kept
+  // whole by `unbroken` below.
+  const longestWord = (side: "left" | "right") =>
+    Math.max(
+      ...scene.rows.flatMap((row) =>
+        row[side].split(/\s+/).map((word) => word.length),
+      ),
+    );
+  const needLeft = longestWord("left") * 0.62;
+  const needRight = longestWord("right") * 0.62;
+  // The words together need room for both longest words side by side. Sizing each side against a fixed share instead
+  // shrank the type of a table with short phrases but one longish word on the narrow side ("Normally" beside
+  // "A handkerchief") well below what the width allowed.
+  const wordRoom = Math.max(9.5, needLeft + needRight);
+  // The share by phrase length, widened where needed so each column still holds its longest word.
+  const wrappedShare = Math.min(
+    1 - needRight / wordRoom,
+    Math.max(
+      needLeft / wordRoom,
+      Math.min(
+        0.6,
+        Math.max(0.3, longest("left") / (longest("left") + longest("right"))),
+      ),
+    ),
+  );
   const room = full.w - pad.left - pad.right - 4 * 22 * unit;
-  const fits = room / (iconColumns * iconShare + 1.1 + 9.5);
+  const fits = room / (iconColumns * iconShare + 1.1 + wordRoom);
+  // A wide frame has the width to size the columns by whole phrases: each side on one line, or on two balanced lines
+  // where it must, instead of "When / the shawl / is misused" stacked in a column a third of the space. Each side
+  // takes the fewest lines that keep the type readable, the short side first, at a little over half the type size a
+  // letter with room for balanced wrapping (each column still holds its longest word).
+  const sideNeed = (side: "left" | "right", lines: number) =>
+    Math.max(
+      longest(side) * (lines === 1 ? 0.58 : (0.58 / lines) * 1.2),
+      side === "left" ? needLeft : needRight,
+    );
+  const phraseFit = (leftLines: number, rightLines: number) => {
+    const left = sideNeed("left", leftLines);
+    const right = sideNeed("right", rightLines);
+    return {
+      font: room / (iconColumns * iconShare + 1.1 + left + right),
+      share: left / (left + right),
+    };
+  };
+  const shortLeft = longest("left") <= longest("right");
+  const phrased = vertical
+    ? undefined
+    : [
+        phraseFit(1, 1),
+        shortLeft ? phraseFit(1, 2) : phraseFit(2, 1),
+        shortLeft ? phraseFit(2, 1) : phraseFit(1, 2),
+        phraseFit(2, 2),
+      ].find((fit) => fit.font >= 42 * unit);
   const font = Math.min(
     (rows <= 2 ? 66 : rows === 3 ? 58 : 50) * (widest > 22 ? 0.88 : 1) * unit,
-    fits,
+    phrased ? phrased.font : fits,
   );
+  const share = phrased ? phrased.share : wrappedShare;
   const icon = font * iconShare;
   const hot = look.accent;
   // One grid for the whole table (icon, words, arrow, icon, words), so every column lines up down the rows. A side
   // with an icon on any row keeps the icon column on every row.
   const leftIcons = scene.rows.some((row) => row.left_icon);
   const rightIcons = scene.rows.some((row) => row.icon);
-  // The two word columns share the width by how long their longest entries are (within 30-60% for the left), so
-  // short words on one side give the other side room. Columns the table doesn't use are left out, so their gaps
-  // don't squeeze the words.
-  const longest = (side: "left" | "right") =>
-    Math.max(...scene.rows.map((row) => row[side].length));
-  const share = Math.min(
-    0.6,
-    Math.max(0.3, longest("left") / (longest("left") + longest("right"))),
-  );
   const columns = [
     leftIcons ? `${icon}px` : null,
     `minmax(0, ${share.toFixed(3)}fr)`,
@@ -352,7 +414,7 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
                 distance={30}
                 style={{ ...cell, ...words, color: look.soft }}
               >
-                {row.left}
+                {unbroken(row.left)}
               </Rise>
               <svg
                 width={font * 1.1}
@@ -394,7 +456,7 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
                   textShadow: look.glow?.(last ? look.accent : look.accent2),
                 }}
               >
-                {row.right}
+                {unbroken(row.right)}
               </Pop>
             </React.Fragment>
           );
@@ -533,9 +595,12 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
   const look = useLook();
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { unit } = useLayout();
+  const { unit, split, vertical } = useLayout();
   const reveals = revealFrames(scene.lines, scene.from, frames, fps);
-  const node = 92 * unit;
+  // Beside the video in a wide frame each line wraps in a narrow column; full-size type ran three lines a beat and
+  // pushed the timeline up against the frame's edge.
+  const narrow = split && !vertical ? 0.78 : 1;
+  const node = 92 * unit * narrow;
   const shown = reveals.filter((r) => r <= frame).length;
   // One kind of marker down the timeline: icons only when every line has one, dots otherwise.
   const icons = scene.lines.every((line) => line.icon);
@@ -603,7 +668,7 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
                   ...fontStyle(look.display),
                   textTransform: "none",
                   letterSpacing: "-0.02em",
-                  fontSize: (scene.lines.length > 3 ? 58 : 70) * unit,
+                  fontSize: (scene.lines.length > 3 ? 58 : 70) * unit * narrow,
                   lineHeight: 1.08,
                   textWrap: "balance",
                   color: current ? look.ink : look.soft,
@@ -624,7 +689,7 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
 const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
   const look = useLook();
   const frame = useCurrentFrame();
-  const { unit, vertical, full } = useLayout();
+  const { unit, vertical, full, pad } = useLayout();
   const ring = look.accent;
   return (
     <>
@@ -632,7 +697,8 @@ const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
         style={{
           alignItems: "center",
           justifyContent: "center",
-          top: vertical ? -180 * unit : 0,
+          // the rings centre on the line, in the same open area the Stage centres it in
+          top: vertical ? pad.top - pad.bottom : 0,
         }}
       >
         {[0, 1, 2].map((i) => {

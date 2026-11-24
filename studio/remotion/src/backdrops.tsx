@@ -392,6 +392,126 @@ const Editorial: React.FC<BeatProps> = ({ beat, beatFrame }) => {
   );
 };
 
+// Pixel: light pixel art. A cream ground with a faint grid of dots, stepped clouds drifting in the top margin and
+// rolling green pixel hills along the bottom edge, below the captions. The clouds settle somewhere new on every scene.
+const PIXEL_CLOUDS = [
+  // [x, y] of each cloud's left end, as shares of the frame, for a few arrangements
+  [
+    [0.04, 0.035],
+    [0.6, 0.075],
+  ],
+  [
+    [0.46, 0.03],
+    [0.08, 0.085],
+  ],
+  [
+    [0.66, 0.04],
+    [0.22, 0.07],
+  ],
+];
+
+// One stepped cloud, drawn from rows of blocks: [first block, blocks] per row, top to bottom.
+const CLOUD_ROWS = [
+  [3, 3],
+  [1, 7],
+  [0, 10],
+  [1, 9],
+];
+
+const Pixel: React.FC<BeatProps> = ({ beat, beatFrame }) => {
+  const look = useLook();
+  const frame = useCurrentFrame();
+  const { width, height } = useVideoConfig();
+  const unit = Math.min(width, height) / 1080;
+  const vertical = height > width;
+  const change = useChange(beat, beatFrame);
+  const px = Math.round(12 * unit); // one pixel of the art
+  const snap = (v: number) => Math.round(v / px) * px;
+  const before = PIXEL_CLOUDS[Math.max(0, beat - 1) % PIXEL_CLOUDS.length];
+  const after = PIXEL_CLOUDS[beat % PIXEL_CLOUDS.length];
+  // Hills: two stepped layers along the bottom edge, the far one paler; columns one block wide.
+  const hill = (seed: number, top: number, rise: number) => {
+    const blocks: React.ReactNode[] = [];
+    const columns = Math.ceil(width / px) + 1;
+    for (let c = 0; c < columns; c++) {
+      const t = c / columns;
+      const h =
+        rise *
+        (0.5 +
+          0.32 * Math.sin(t * Math.PI * 2.2 + seed) +
+          0.18 * Math.sin(t * Math.PI * 5.3 + seed * 2));
+      const y = snap(top - h);
+      blocks.push(
+        <rect
+          key={c}
+          x={c * px}
+          y={y}
+          width={px}
+          height={height - y}
+        />,
+      );
+    }
+    return blocks;
+  };
+  const base = height - (vertical ? 110 : 40) * unit;
+  return (
+    <AbsoluteFill style={{ backgroundColor: look.ground, overflow: "hidden" }}>
+      {/* a faint grid of dots, one every four pixels */}
+      <AbsoluteFill
+        style={{
+          backgroundImage: `radial-gradient(${look.ink}22 ${1.6 * unit}px, transparent ${2 * unit}px)`,
+          backgroundSize: `${px * 4}px ${px * 4}px`,
+          backgroundPosition: `${px * 2}px ${px * 2}px`,
+        }}
+      />
+      <svg
+        width={width}
+        height={height}
+        style={{ position: "absolute" }}
+        shapeRendering="crispEdges"
+      >
+        <g fill="#cfe9c0">{hill(1.3, base - 30 * unit, 70 * unit)}</g>
+        <g fill="#9fd08a">{hill(4.1, base + 20 * unit, 50 * unit)}</g>
+        {after.map((to, i) => {
+          const from = before[i];
+          const drift = Math.sin(frame / 70 + i * 2) * 10 * unit;
+          const x = snap(
+            (from[0] + (to[0] - from[0]) * change) * width + drift,
+          );
+          const y = snap((from[1] + (to[1] - from[1]) * change) * height);
+          const scale = i === 0 ? 1 : 0.8;
+          const b = px * scale * (vertical ? 1.6 : 1.3);
+          return (
+            <g key={i}>
+              {CLOUD_ROWS.map(([start, count], row) => (
+                <React.Fragment key={row}>
+                  {/* a hard shadow one block down and right, in soft blue */}
+                  <rect
+                    x={x + start * b + b * 0.5}
+                    y={y + row * b + b * 0.5}
+                    width={count * b}
+                    height={b}
+                    fill={look.accent2}
+                    opacity={0.45}
+                  />
+                  <rect
+                    x={x + start * b}
+                    y={y + row * b}
+                    width={count * b}
+                    height={b}
+                    fill="#ffffff"
+                  />
+                </React.Fragment>
+              ))}
+            </g>
+          );
+        })}
+      </svg>
+      <Grain opacity={0.08} />
+    </AbsoluteFill>
+  );
+};
+
 // The backdrop for the clip's look. `beat` is the number of the scene on screen and `beatFrame` how far into it we are.
 export const Backdrop: React.FC<BeatProps> = (props) => {
   const look = useLook();
@@ -402,5 +522,7 @@ export const Backdrop: React.FC<BeatProps> = (props) => {
       return <Engraving {...props} />;
     case "editorial":
       return <Editorial {...props} />;
+    case "pixel":
+      return <Pixel {...props} />;
   }
 };

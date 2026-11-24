@@ -349,13 +349,18 @@ class TestSkippedLines(unittest.TestCase):
         self.assertEqual([page["text"] for page in pages], ["Kept.", "Later."])
         self.assertAlmostEqual(pages[1]["from"], 11.0)
 
-    def test_joined_audio_fades_each_piece_and_concatenates(self):
+    def test_joined_audio_crossfades_and_stays_as_long_as_the_picture(self):
         segments = self.candidate([[2, 3]])["segments"]
         command = studio.audio_command(Path("talk.mp3"), segments, Path("out.m4a"))
         self.assertEqual(command.count("-i"), 2)
         graph = command[command.index("-filter_complex") + 1]
-        self.assertIn("concat=n=2:v=0:a=1", graph)
-        self.assertIn("afade=t=out", graph)
+        self.assertIn("acrossfade=d=0.2", graph)
+        # each piece reaches half a crossfade into the pause on its joined side, so the total matches the picture
+        times = [float(command[i + 1]) for i, arg in enumerate(command) if arg in ("-ss", "-to")]
+        heard = (times[1] - times[0]) + (times[3] - times[2]) - studio.JOIN_CROSSFADE_SECONDS
+        self.assertAlmostEqual(heard, studio.segments_length(segments), places=3)
+        self.assertAlmostEqual(times[0], segments[0]["start"])
+        self.assertAlmostEqual(times[3], segments[1]["end"])
         single = studio.audio_command(Path("talk.mp3"), segments[:1], Path("out.m4a"))
         self.assertNotIn("-filter_complex", single)
 

@@ -32,6 +32,7 @@ LINE_GAP_SECONDS = 1.2  # a silence this long in the subtitles also ends a line
 LIMITS = {"short": (30.0, 180.0), "long": (180.0, 600.0)}
 SNAP_WINDOW_SECONDS = 2.5  # how far a cut may move to land on a real pause
 SNAP_THRESHOLDS_DB = (-35, -30, -25, -20)  # a quiet room first, then a noisier hall
+JOIN_BREATH_SECONDS = 0.35  # of the pause at a cut around skipped lines, each side keeps up to this much
 OVERLAP_SHARE = 0.5  # two clips of one format sharing more than this of the shorter one are the same clip
 CAPTION_CHARS = {"short": 60, "long": 84}
 FPS = 30
@@ -60,7 +61,7 @@ MIN_SCENE_SECONDS = 2.0
 # Pacing, as warnings: a graphic alone on screen goes stale fast, one beside the speaker lasts a little longer, the hook
 # must land at once, and a long stretch of the speaker alone wants a graphic to lift it.
 HOLD_SECONDS = {"full": 8.0, "split": 15.0, "hook": 4.5, "speaker": 15.0, "picture": 12.0}
-STYLES = ("paper", "engraving", "editorial")  # the art directions in remotion/src/looks.ts, all light
+STYLES = ("paper", "engraving", "editorial", "pixel")  # the art directions in remotion/src/looks.ts, all light
 LAYOUTS = ("full", "split")
 ICON_INDEX = REMOTION / "node_modules" / "@phosphor-icons" / "react" / "dist" / "index.d.ts"
 # Generated illustrations (Gemini). The key comes from GEMINI_API_KEY, or the macOS Keychain item below; never a file.
@@ -115,8 +116,11 @@ PICTURE_STYLES = {
     "(warm orange, sunny yellow, cream, deep green), minimal shading",
     "engraving": "a classic engraved print illustration: fine cross-hatching and line work in dark sepia ink with a "
     "few washes of muted gold and red, like an old book plate",
+    "pixel": "clean, light pixel art like a 16-bit game sprite: crisp, clearly visible square pixels, a dark navy "
+    "pixel outline, simple shading in a few flat tones, soft daylight colours (cream, soft blue, light green, sunny "
+    "yellow, warm orange)",
 }
-LOOK_GROUNDS = {"paper": "#ece3d1", "engraving": "#efe7d6", "editorial": "#f4ecdc"}
+LOOK_GROUNDS = {"paper": "#ece3d1", "engraving": "#efe7d6", "editorial": "#f4ecdc", "pixel": "#f5f0df"}
 
 
 class StudioError(Exception):
@@ -574,24 +578,31 @@ def silences(media: Path, start: float, seconds: float, threshold: int) -> list[
     return pauses
 
 
-def snap_cut(media: Path, at: float, *, starting: bool) -> tuple[float, bool]:
-    """Move a cut to the nearest real pause: a start to where the pause ends, an end to where it begins."""
+def snap_cut(media: Path, at: float, *, starting: bool, breath: float = 0.0) -> tuple[float, bool]:
+    """Move a cut to the nearest real pause: a start to where the pause ends, an end to where it begins. `breath` keeps
+    up to that much of the pause (never more than half of it), so speech either side of a join doesn't run together."""
     for threshold in SNAP_THRESHOLDS_DB:
         pauses = silences(media, at - SNAP_WINDOW_SECONDS, SNAP_WINDOW_SECONDS * 2, threshold)
-        edges = [pause[1] if starting else pause[0] for pause in pauses]
-        edges = [edge for edge in edges if abs(edge - at) <= SNAP_WINDOW_SECONDS]
-        if edges:
-            best = min(edges, key=lambda edge: abs(edge - at))
-            return round(max(0.0, best - 0.06 if starting else best + 0.12), 3), True
+        near = [pause for pause in pauses if abs((pause[1] if starting else pause[0]) - at) <= SNAP_WINDOW_SECONDS]
+        if near:
+            low, high = min(near, key=lambda pause: abs((pause[1] if starting else pause[0]) - at))
+            keep = max(0.06 if starting else 0.12, min(breath, (high - low) / 2 - 0.01))
+            return round(max(0.0, high - keep if starting else low + keep), 3), True
     return at, False
 
 
 def snap_clip(clip: dict, media: Path) -> None:
-    """Move every cut of a clip, including the ones around skipped lines, onto a real pause."""
+    """Move every cut of a clip, including the ones around skipped lines, onto a real pause. At a join each side keeps
+    a breath of the pause, so the two pieces meet like a natural pause in his speech."""
     moved, all_ok = [], True
-    for segment in segments_of(clip):
-        start, start_ok = snap_cut(media, segment["start"], starting=True)
-        end, end_ok = snap_cut(media, segment["end"], starting=False)
+    pieces = segments_of(clip)
+    for index, segment in enumerate(pieces):
+        start, start_ok = snap_cut(
+            media, segment["start"], starting=True, breath=JOIN_BREATH_SECONDS if index > 0 else 0.0
+        )
+        end, end_ok = snap_cut(
+            media, segment["end"], starting=False, breath=JOIN_BREATH_SECONDS if index < len(pieces) - 1 else 0.0
+        )
         moved.append({**segment, "start": start, "end": end})
         all_ok = all_ok and start_ok and end_ok
     ordered = all(a["end"] < b["start"] for a, b in zip(moved, moved[1:])) and all(m["end"] > m["start"] for m in moved)
@@ -1110,7 +1121,7 @@ def cmd_prepare(args) -> None:
 
 SCALE = "scale='if(gt(ih,1080),-2,iw)':'if(gt(ih,1080),1080,ih)',fps=30,format=yuv420p"
 LOUDNESS = "loudnorm=I=-14:TP=-1.5:LRA=11"
-EDGE_FADE = 0.03  # seconds of fade at each join, so the sound doesn't click
+JOIN_CROSSFADE_SECONDS = 0.2  # the sound either side of a join blends over this long, so the room tone doesn't jump
 LONG_PAUSE_SECONDS = 5.0  # a silence this long inside a clip (a drink of water, a break) is cut out
 PAUSE_KEPT_SECONDS = 0.5  # of such a pause, this much stays on each side
 
@@ -1123,19 +1134,27 @@ def _inputs(path: Path, segments: list[dict]) -> list[str]:
 
 
 def audio_command(media: Path, segments: list[dict], output: Path) -> list[str]:
-    """ffmpeg command for a clip's sound: its pieces joined with tiny fades, then evened out in loudness."""
-    head = ["ffmpeg", "-y", "-hide_banner", *_inputs(media, segments), "-vn"]
+    """ffmpeg command for a clip's sound: its pieces blended into each other at each join, then evened out in loudness.
+    Each piece reaches half a crossfade further into the pause on its joined sides, so the blend is centred on the join
+    and the sound stays exactly as long as the picture, in sync on both sides of it."""
     tail = ["-ar", "48000", "-c:a", "aac", "-b:a", "192k", str(output)]
     if len(segments) == 1:
-        return head + ["-af", LOUDNESS] + tail
-    parts = []
-    for index, segment in enumerate(segments):
-        length = segment["end"] - segment["start"]
-        parts.append(
-            f"[{index}:a]afade=t=in:d={EDGE_FADE},afade=t=out:st={length - EDGE_FADE:.3f}:d={EDGE_FADE}[a{index}]"
-        )
-    joined = "".join(f"[a{index}]" for index in range(len(segments)))
-    graph = ";".join(parts) + f";{joined}concat=n={len(segments)}:v=0:a=1,{LOUDNESS}[out]"
+        return ["ffmpeg", "-y", "-hide_banner", *_inputs(media, segments), "-vn", "-af", LOUDNESS] + tail
+    half, last = JOIN_CROSSFADE_SECONDS / 2, len(segments) - 1
+    stretched = [
+        {
+            **segment,
+            "start": round(segment["start"] - (half if index > 0 else 0.0), 3),
+            "end": round(segment["end"] + (half if index < last else 0.0), 3),
+        }
+        for index, segment in enumerate(segments)
+    ]
+    parts, previous = [], "0:a"
+    for index in range(1, len(segments)):
+        parts.append(f"[{previous}][{index}:a]acrossfade=d={JOIN_CROSSFADE_SECONDS}:c1=qsin:c2=qsin[x{index}]")
+        previous = f"x{index}"
+    graph = ";".join(parts) + f";[{previous}]{LOUDNESS}[out]"
+    head = ["ffmpeg", "-y", "-hide_banner", *_inputs(media, stretched), "-vn"]
     return head + ["-filter_complex", graph, "-map", "[out]"] + tail
 
 
@@ -1172,6 +1191,7 @@ def write_props(target: Path, clip: dict, board: dict) -> Path:
         "scenes": board["scenes"],
         "captions": read_json(target / "captions.json"),
         "pictures": sorted(board.get("pictures") or {}),
+        "joins": clip.get("joins") or [],
     }
     missing = [n for n in props["pictures"] if not (target / "public" / "pictures" / f"{n}.png").exists()]
     if missing:
