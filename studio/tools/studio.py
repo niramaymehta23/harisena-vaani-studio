@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 HOME = Path(os.environ.get("STUDIO_HOME") or Path(__file__).resolve().parents[1])
@@ -67,7 +68,20 @@ ICON_INDEX = REMOTION / "node_modules" / "@phosphor-icons" / "react" / "dist" / 
 # Generated illustrations (Gemini). The key comes from GEMINI_API_KEY, or the macOS Keychain item below; never a file.
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 KEYCHAIN_ITEM = "harisena-gemini"
+# The models that make every picture, cheapest first: the first one this key can use. Dollars a picture on
+# 24 Nov 2026: 2.1 and Flash-Lite 0.034, 2.5 Flash 0.039, 3.1 Flash 0.067; Pro 0.134.
+CHEAP_IMAGE_MODELS = (
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-lite-image",
+    "gemini-2.5-flash-image",
+    "gemini-3.1-flash-image",
+)
+# Only for a picture marked complex, or one the cheap model failed on. Keep old names: the notes on kept pictures use them.
+PRO_IMAGE_MODELS = ("gemini-3-pro-image",)
+# How many pictures a run may move to Pro by itself. Past that the cheap model is down, not the pictures too hard for it.
+PRO_FALLBACKS = 2
 PICTURE_DESCRIPTION = (12, 300)
+COMPLEX_REASON = (5, 160)
 # Words that would put a person in a generated picture. The only images of people are from the talk's own video.
 PEOPLE_WORDS = (
     "man",
@@ -125,6 +139,10 @@ LOOK_GROUNDS = {"paper": "#ece3d1", "engraving": "#efe7d6", "editorial": "#f4ecd
 
 class StudioError(Exception):
     pass
+
+
+class NoPicture(StudioError):
+    """Gemini answered, but with no picture in it."""
 
 
 # ---- Text and timing ---------------------------------------------------------------------------------------------
@@ -811,22 +829,49 @@ def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
             warnings.append(f"Scene {number} mixes pictures and icons in one table; use one kind so the rows match.")
     for unused in sorted(pictures - used):
         warnings.append(f"The picture {unused!r} isn't used by any scene.")
+    if marked := sorted(n for n in pictures if picture_specs(board)[n].get("complex")):
+        warnings.append(
+            f"Marked complex, so made with the Pro model at about four times the price: {', '.join(marked)}. Keep it for "
+            "pictures the cheap model can't draw."
+        )
     errors += _check_post(board.get("post"), clip)
     return errors, warnings
 
 
+def picture_specs(board: dict) -> dict[str, dict]:
+    """The storyboard's pictures as {name: {"description": ..., "complex": why, when marked}}. A plain description is
+    an ordinary picture."""
+    return {
+        name: value if isinstance(value, dict) else {"description": value}
+        for name, value in (board.get("pictures") or {}).items()
+    }
+
+
 def _check_pictures(pictures: object) -> tuple[set[str], list[str]]:
-    """The storyboard's generated pictures: {name: description}. Returns the valid names and any errors."""
+    """The storyboard's generated pictures: {name: description}, or {name: {description, complex}} for one that needs
+    the Pro model. Returns the valid names and any errors."""
     if pictures is None:
         return set(), []
     if not isinstance(pictures, dict):
         return set(), ["pictures must be an object of name: description."]
     errors, names = [], set()
     low, high = PICTURE_DESCRIPTION
-    for key, text in pictures.items():
+    for key, value in pictures.items():
         if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", key):
             errors.append(f"Picture name {key!r} must be kebab-case, such as gold-chain.")
             continue
+        text = value
+        if isinstance(value, dict):
+            text, why = value.get("description"), value.get("complex")
+            if set(value) != {"description", "complex"} or not isinstance(why, str):
+                errors.append(f"Picture {key!r} takes a description and complex (why it needs the Pro model), no more.")
+                continue
+            if not COMPLEX_REASON[0] <= len(why.strip()) <= COMPLEX_REASON[1]:
+                errors.append(
+                    f"Picture {key!r}: say in complex why it needs the Pro model, in {COMPLEX_REASON[0]} to "
+                    f"{COMPLEX_REASON[1]} characters."
+                )
+                continue
         if not isinstance(text, str) or not low <= len(text.strip()) <= high:
             errors.append(f"Picture {key!r} needs a description of {low} to {high} characters.")
             continue
@@ -931,7 +976,14 @@ def read_json(path: Path):
 
 
 def write_json(path: Path, data) -> None:
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_whole(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+
+def write_whole(path: Path, data: bytes) -> None:
+    """Write a file all at once, so a run that stops half way never leaves half a file."""
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(data)
+    part.replace(path)
 
 
 def cmd_new(args) -> None:
@@ -1371,6 +1423,7 @@ def gemini_key() -> str:
 
 
 def _gemini(path: str, key: str, body: dict | None = None) -> dict:
+    import http.client
     import urllib.error
     import urllib.request
 
@@ -1383,30 +1436,30 @@ def _gemini(path: str, key: str, body: dict | None = None) -> dict:
         with urllib.request.urlopen(request, timeout=180) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as error:
-        detail = error.read().decode(errors="replace")[:400]
+        with error:
+            detail = error.read().decode(errors="replace")[:400]
         raise StudioError(f"Gemini said {error.code}: {detail}") from None
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        raise StudioError(f"No usable reply from Gemini: {error}") from None
 
 
-def image_model(key: str) -> str:
-    """STUDIO_IMAGE_MODEL, or the newest Gemini image model this key can use (a pro one first)."""
-    if os.environ.get("STUDIO_IMAGE_MODEL"):
-        return os.environ["STUDIO_IMAGE_MODEL"]
-    models = _gemini("models?pageSize=1000", key).get("models", [])
-    usable = [
+def image_models(key: str) -> dict[str, str | None]:
+    """The models this key can use: the cheap one that makes every picture (STUDIO_IMAGE_MODEL, or the first of
+    CHEAP_IMAGE_MODELS) and the Pro one (None without it). With no cheap one it stops: Pro is never the everyday model."""
+    usable = {
         m["name"].removeprefix("models/")
-        for m in models
-        if "image" in m["name"]
-        and "imagen" not in m["name"]
-        and "generateContent" in m.get("supportedGenerationMethods", [])
-    ]
-    if not usable:
-        raise StudioError("This Gemini key has no image model. Set STUDIO_IMAGE_MODEL to one that it can use.")
-
-    def rank(name: str):
-        version = [int(n) for n in re.findall(r"\d+", name.split("-image")[0])[:2]]
-        return ("pro" in name, version, "preview" not in name)
-
-    return max(usable, key=rank)
+        for m in _gemini("models?pageSize=1000", key).get("models", [])
+        if "generateContent" in m.get("supportedGenerationMethods", [])
+    }
+    cheap = os.environ.get("STUDIO_IMAGE_MODEL") or next((m for m in CHEAP_IMAGE_MODELS if m in usable), None)
+    if not cheap:
+        raise StudioError(
+            f"This Gemini key has none of the cheap image models ({', '.join(CHEAP_IMAGE_MODELS)}). Set "
+            "STUDIO_IMAGE_MODEL to another cheap one that it can use."
+        )
+    if cheap in PRO_IMAGE_MODELS or "pro" in cheap.split("-"):
+        raise StudioError(f"STUDIO_IMAGE_MODEL is {cheap}, a Pro model. It makes every picture, so set a cheap one.")
+    return {"cheap": cheap, "pro": next((m for m in PRO_IMAGE_MODELS if m in usable), None)}
 
 
 def picture_prompt(description: str, style: str) -> str:
@@ -1502,13 +1555,13 @@ def generate_picture(description: str, style: str, key: str, model: str) -> byte
             "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "1:1"}},
         },
     )
-    for candidate in reply.get("candidates", []):
-        for part in candidate.get("content", {}).get("parts", []):
+    for candidate in reply.get("candidates") or []:
+        for part in (candidate.get("content") or {}).get("parts") or []:
             data = (part.get("inlineData") or part.get("inline_data") or {}).get("data")
             if data:
                 return base64.b64decode(data)
     reason = (reply.get("candidates") or [{}])[0].get("finishReason") or reply.get("promptFeedback")
-    raise StudioError(f"Gemini returned no image ({reason}).")
+    raise NoPicture(f"Gemini returned no image ({reason}).")
 
 
 def picture_uses(board: dict, captions: list[dict]) -> dict[str, list[str]]:
@@ -1542,8 +1595,8 @@ def picture_sheet(board: dict, captions: list[dict], folder: Path, output: Path)
     ink, soft = "#2a2218", "#6b5f4e"
     title, body = ImageFont.load_default(size=34), ImageFont.load_default(size=23)
     rows = []
-    for name, description in (board.get("pictures") or {}).items():
-        lines = textwrap.wrap(description, 80) + [""]
+    for name, spec in picture_specs(board).items():
+        lines = textwrap.wrap(spec["description"], 80) + [""]
         uses[name] = [
             u.replace("\u2014", " - ").replace("\u2013", " - ") for u in uses[name]
         ]  # the sheet's font has no dashes
@@ -1569,40 +1622,166 @@ def picture_sheet(board: dict, captions: list[dict], folder: Path, output: Path)
     sheet.save(output, quality=88)
 
 
+def make_picture(
+    spec: dict, style: str, key: str, models: dict, *, pro: bool, fallbacks: int
+) -> tuple[bytes, str, str]:
+    """One picture: (its bytes, the model that made it, why it needed Pro). The cheap model gets two tries; only its
+    coming back with no picture at all moves this picture to Pro, and only while the run has `fallbacks` left. A network
+    or quota error stops the run instead."""
+    description, failure = spec["description"], None
+    if pro:
+        return generate_picture(description, style, key, models["pro"]), models["pro"], spec.get("complex") or ""
+    for _try in range(2):
+        try:
+            return generate_picture(description, style, key, models["cheap"]), models["cheap"], ""
+        except NoPicture as error:
+            failure = error
+    if not models["pro"]:
+        raise failure
+    if fallbacks < 1:
+        raise StudioError(
+            f"{models['cheap']} has returned no picture for more than {PRO_FALLBACKS} pictures in this run, so it may be "
+            f"down. Last one: {failure} Try again later; pictures already made are kept."
+        )
+    return generate_picture(description, style, key, models["pro"]), models["pro"], f"cheap model: {failure}"
+
+
+def log_picture(folder: Path, *parts: str) -> None:
+    """One line in the talk's pictures-log.md: date, clip, style, picture, new or redo, model, and why."""
+    path = folder / "pictures-log.md"
+    if not path.exists():
+        path.write_text(
+            "# Pictures log\n\nOne line per generated picture: date, clip, style, picture, new or redo, model, and why if "
+            "it was made again or needed the Pro model.\n\n",
+            encoding="utf-8",
+        )
+    with path.open("a", encoding="utf-8") as log:
+        log.write("- " + " · ".join(part for part in (date.today().isoformat(), *parts) if part) + "\n")
+
+
+def described_twice(folder: Path, boards: list) -> list[str]:
+    """Pictures that clips of one look describe differently. A look's pictures are kept once for the whole talk, by name,
+    so the two would replace each other on every run."""
+    asked = {(board["style"], name) for _n, _target, _clip, board, _w in boards for name in picture_specs(board)}
+    ways: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for path in sorted((folder / "clips").glob("*/storyboard.json")):
+        try:
+            board = json.loads(path.read_text(encoding="utf-8"))
+            style, specs = board["style"], picture_specs(board)
+            prompts = {name: picture_prompt(spec["description"], style) for name, spec in specs.items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # not finished yet: its own check says what is wrong with it
+        for name in prompts.keys() & {name for look, name in asked if look == style}:
+            ways.setdefault((style, name), {}).setdefault(prompts[name], []).append(path.parent.name.split("-")[0])
+    return [
+        f"{name} ({style}, clips {', '.join(sorted(clip for clips in found.values() for clip in clips))})"
+        for (style, name), found in sorted(ways.items())
+        if len(found) > 1
+    ]
+
+
+def plan_pictures(folder: Path, boards: list, redo: set[str], pro: set[str], why: str | None) -> dict:
+    """The pictures this run has to make, as {(style, name): (whether Pro makes it straight away, its spec)}. Everything
+    wrong with the request is refused here, before anything is paid for."""
+    asked = {name for _number, _target, _clip, board, _warnings in boards for name in picture_specs(board)}
+    if unknown := sorted((redo | pro) - asked):
+        raise StudioError(f"These storyboards have no picture called {', '.join(unknown)}.")
+    if pro and not why:
+        raise StudioError("--pro needs --why: say what the cheap model got wrong, for the log.")
+    if twice := described_twice(folder, boards):
+        raise StudioError(
+            "A look's pictures are shared by name across the talk, and these clips describe the same one differently: "
+            f"{'; '.join(twice)}. Use the same words in each, or another name."
+        )
+    jobs = {}
+    for _number, _target, _clip, board, _warnings in boards:
+        style = board["style"]
+        for name, spec in picture_specs(board).items():
+            store = folder / "pictures" / style
+            note = store / f"{name}.json"
+            known = read_json(note) if note.exists() else {}
+            same = known.get("prompt") == picture_prompt(spec["description"], style)
+            made = same and (store / f"{name}.raw.png").exists()
+            by_pro = made and known.get("model") in PRO_IMAGE_MODELS
+            if name in pro and spec.get("complex"):
+                raise StudioError(f"{name} is marked complex, so Pro makes it. Use --redo to make it again.")
+            if name in pro and not (same and known.get("cheap_tries")):
+                raise StudioError(
+                    f"The cheap model hasn't made {name} from this description yet. Make it first, reword the "
+                    "description if it comes out wrong, and ask for --pro only if it still does."
+                )
+            straight = name in pro or bool(spec.get("complex"))
+            if name in redo or not made or (straight and not by_pro):
+                before = jobs.get((style, name))  # two clips share it: the one marked complex says why
+                if before is None or (straight and not before[0]):
+                    jobs[style, name] = (straight, spec)
+    return jobs
+
+
+def keep_picture(store: Path, name: str, image: bytes, prompt: str, model: str, *, cheap_tried: bool) -> None:
+    """Keep a picture just made, with a note of its words, its model and how often the cheap one has tried those words."""
+    note = store / f"{name}.json"
+    known = read_json(note) if note.exists() else {}
+    tries = known.get("cheap_tries", 0) if known.get("prompt") == prompt else 0
+    write_whole(store / f"{name}.raw.png", image)
+    write_json(note, {"prompt": prompt, "model": model, "cheap_tries": tries + int(cheap_tried)})
+
+
 def cmd_pictures(args) -> None:
     """Make each clip's generated pictures with Gemini (once per talk and look), and a sheet to approve them by."""
     folder = talk_folder(args.talk)
-    key = model = None
-    for number in args.numbers:
-        target, _clip, board, _warnings = load_board(folder, number)
-        wanted = board.get("pictures") or {}
-        if not wanted:
-            print(f"Clip {number}: the storyboard asks for no pictures.")
-            continue
-        style = board["style"]
-        store = folder / "pictures" / style
-        store.mkdir(parents=True, exist_ok=True)
-        public = target / "public" / "pictures"
-        public.mkdir(parents=True, exist_ok=True)
-        for name, description in wanted.items():
-            png, raw, note = store / f"{name}.png", store / f"{name}.raw.png", store / f"{name}.json"
-            prompt = picture_prompt(description, style)
-            known = read_json(note) if note.exists() else {}
-            if raw.exists() and known.get("prompt") == prompt and name not in (args.redo or []):
-                print(f"  {name}: already made")
-            else:
-                if key is None:
-                    key = gemini_key()
-                    model = image_model(key)
-                    print(f"Making pictures with {model}")
-                print(f"  {name}: making")
-                raw.write_bytes(generate_picture(description, style, key, model))
-                write_json(note, {"prompt": prompt, "model": model})
-            key_out(raw.read_bytes()).save(png)  # cutting out is free, so redo it every time
-            shutil.copyfile(png, public / f"{name}.png")
-        sheet = target / "pictures.jpg"
-        picture_sheet(board, read_json(target / "captions.json"), store, sheet)
-        print(f"Clip {number}: look at {sheet}")
+    boards = [(number, *load_board(folder, number)) for number in args.numbers]
+    redo, pro = set(args.redo or []), set(args.pro or [])
+    jobs = plan_pictures(folder, boards, redo, pro, args.why)
+    key = models = None
+    if jobs:
+        key = gemini_key()
+        models = image_models(key)
+        hard = sorted({name for (_style, name), (straight, _spec) in jobs.items() if straight})
+        if hard and not models["pro"]:
+            raise StudioError(f"Pro has to make {', '.join(hard)}, and this Gemini key has no Pro model.")
+    done: list[tuple[str, str]] = []  # (model, name) of each picture made, for the summary
+    moved = 0  # pictures moved to Pro because the cheap model returned none
+    try:
+        for number, target, _clip, board, _warnings in boards:
+            style, wanted = board["style"], picture_specs(board)
+            if not wanted:
+                print(f"Clip {number}: the storyboard asks for no pictures.")
+                continue
+            store = folder / "pictures" / style
+            store.mkdir(parents=True, exist_ok=True)
+            public = target / "public" / "pictures"
+            public.mkdir(parents=True, exist_ok=True)
+            for name in wanted:
+                straight, spec = jobs.pop((style, name), (None, None))  # a picture two clips share is made once
+                if spec:
+                    print(f"  {name}: making")
+                    again = (store / f"{name}.json").exists()
+                    image, model, reason = make_picture(
+                        spec, style, key, models, pro=straight, fallbacks=PRO_FALLBACKS - moved
+                    )
+                    done.append((model, name))
+                    moved += model in PRO_IMAGE_MODELS and not straight
+                    why = "; ".join(part for part in (reason, args.why if again else None) if part)
+                    log_picture(folder, f"clip {number}", style, name, "redo" if again else "new", model, why)
+                    prompt = picture_prompt(spec["description"], style)
+                    keep_picture(store, name, image, prompt, model, cheap_tried=not straight)
+                    print(f"  {name}: made with {model}" + (f" ({why})" if why else ""))
+                else:
+                    print(f"  {name}: already made")
+                png = store / f"{name}.png"
+                # cutting out is free, so redo it every time
+                key_out((store / f"{name}.raw.png").read_bytes()).save(png)
+                shutil.copyfile(png, public / f"{name}.png")
+            sheet = target / "pictures.jpg"
+            picture_sheet(board, read_json(target / "captions.json"), store, sheet)
+            print(f"Clip {number}: look at {sheet}")
+    finally:
+        for model in sorted({model for model, _name in done}):
+            names = [name for made_by, name in done if made_by == model]
+            print(f"Made {len(names)} with {model}: {', '.join(names)}")
+        if done:
+            print(f"Logged in {folder / 'pictures-log.md'}")
 
 
 def cmd_render(args) -> None:
@@ -1690,7 +1869,19 @@ def main(argv: list[str] | None = None) -> int:
     add("align", cmd_align).add_argument("numbers", type=int, nargs="+")
     pictures = add("pictures", cmd_pictures)
     pictures.add_argument("numbers", type=int, nargs="+")
-    pictures.add_argument("--redo", nargs="+", metavar="NAME", help="Make these pictures again")
+    pictures.add_argument(
+        "--redo",
+        nargs="+",
+        metavar="NAME",
+        help="Make these pictures again, with the cheap model (Pro for one marked complex)",
+    )
+    pictures.add_argument(
+        "--pro",
+        nargs="+",
+        metavar="NAME",
+        help="Make these again with the Pro model, after the cheap one got them wrong",
+    )
+    pictures.add_argument("--why", help="What was wrong with the ones being made again, for the pictures log")
     add("preview", cmd_preview).add_argument("number", type=int)
     add("render", cmd_render).add_argument("numbers", type=int, nargs="+")
     add("status", cmd_status, talk=False)
