@@ -1,64 +1,13 @@
 import React from "react";
 import {
   AbsoluteFill,
-  Easing,
   interpolate,
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
+import { type BeatProps, clamp, Grain, OUT, rand, useChange } from "./drawing";
+import { MANNERS } from "./manners";
 import { useLook } from "./theme";
-
-const clamp = {
-  extrapolateLeft: "clamp",
-  extrapolateRight: "clamp",
-} as const;
-const OUT = Easing.bezier(0.16, 1, 0.3, 1);
-
-// A repeatable random number for a seed, so every render of a frame is identical.
-export const rand = (seed: number) => {
-  const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
-  return x - Math.floor(x);
-};
-
-// Film grain that changes every other frame, so flat colour never looks dead.
-export const Grain: React.FC<{ opacity: number; blend?: string }> = ({
-  opacity,
-  blend = "multiply",
-}) => {
-  const frame = useCurrentFrame();
-  const { width, height } = useVideoConfig();
-  const seed = Math.floor(frame / 2) % 12;
-  return (
-    <AbsoluteFill
-      style={{
-        opacity,
-        mixBlendMode: blend as React.CSSProperties["mixBlendMode"],
-      }}
-    >
-      <svg width={width} height={height}>
-        <filter id={`grain-${seed}`}>
-          <feTurbulence
-            type="fractalNoise"
-            baseFrequency="0.85"
-            numOctaves="2"
-            seed={seed}
-            stitchTiles="stitch"
-          />
-          <feColorMatrix type="saturate" values="0" />
-        </filter>
-        <rect width="100%" height="100%" filter={`url(#grain-${seed})`} />
-      </svg>
-    </AbsoluteFill>
-  );
-};
-
-// 0 → 1 over the first frames of a scene, for moving the backdrop's motifs to their new places on each idea.
-const useChange = (beat: number, beatFrame: number) =>
-  beat === 0
-    ? 1
-    : interpolate(beatFrame, [0, 18], [0, 1], { ...clamp, easing: OUT });
-
-type BeatProps = { beat: number; beatFrame: number };
 
 // A torn edge: a jagged line across the frame at height y, for paper sheets.
 const tornPath = (
@@ -524,5 +473,9 @@ export const Backdrop: React.FC<BeatProps> = (props) => {
       return <Editorial {...props} />;
     case "pixel":
       return <Pixel {...props} />;
+    default: {
+      const Manner = MANNERS[look.name].Backdrop;
+      return <Manner {...props} />;
+    }
   }
 };

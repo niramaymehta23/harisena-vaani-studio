@@ -62,7 +62,8 @@ MIN_SCENE_SECONDS = 2.0
 # Pacing, as warnings: a graphic alone on screen goes stale fast, one beside the speaker lasts a little longer, the hook
 # must land at once, and a long stretch of the speaker alone wants a graphic to lift it.
 HOLD_SECONDS = {"full": 8.0, "split": 15.0, "hook": 4.5, "speaker": 15.0, "picture": 12.0}
-STYLES = ("paper", "engraving", "editorial", "pixel")  # the art directions in remotion/src/looks.ts, all light
+# the art directions in remotion/src/looks.ts, all light
+STYLES = ("paper", "engraving", "editorial", "pixel", "folk", "watercolour", "riso", "sketchbook", "clay")
 LAYOUTS = ("full", "split")
 ICON_INDEX = REMOTION / "node_modules" / "@phosphor-icons" / "react" / "dist" / "index.d.ts"
 # Generated illustrations (Gemini). The key comes from GEMINI_API_KEY, or the macOS Keychain item below; never a file.
@@ -133,8 +134,29 @@ PICTURE_STYLES = {
     "pixel": "clean, light pixel art like a 16-bit game sprite: crisp, clearly visible square pixels, a dark navy "
     "pixel outline, simple shading in a few flat tones, soft daylight colours (cream, soft blue, light green, sunny "
     "yellow, warm orange)",
+    "folk": "an Indian folk painting in the manner of Pichwai and Madhubani cloths: flat colours inside fine, even dark "
+    "maroon outlines, the larger shapes filled with delicate patterns of lines and dots, in lotus pink, leaf green, "
+    "muted gold and cream, with no shading",
+    "watercolour": "a storybook watercolour painting: soft transparent washes with blooms of pigment and darker dried "
+    "edges, loose thin blue-grey ink lines, the object in its own natural colours kept light and warm",
+    "riso": "a two-ink risograph print: flat pink and flat teal with visible halftone dots, printed slightly out of "
+    "register, thick dark blue-green outlines, the object's palest parts left as cream paper, and no other inks",
+    "sketchbook": "a doodle in a school notebook, coloured in: confident, slightly wobbly dark navy marker outlines, "
+    "filled with visible diagonal pencil strokes in the object's own natural colours, kept bright and light",
+    "clay": "a small soft clay model in gentle studio light, like a stop-motion set: rounded, puffy shapes, smooth matte "
+    "clay, the object in its own colours softened to warm pastels, with no added decoration",
 }
-LOOK_GROUNDS = {"paper": "#ece3d1", "engraving": "#efe7d6", "editorial": "#f4ecdc", "pixel": "#f5f0df"}
+LOOK_GROUNDS = {
+    "paper": "#ece3d1",
+    "engraving": "#efe7d6",
+    "editorial": "#f4ecdc",
+    "pixel": "#f5f0df",
+    "folk": "#f8efdc",
+    "watercolour": "#faf6ec",
+    "riso": "#f6efdf",
+    "sketchbook": "#fbf6e9",
+    "clay": "#fbeee3",
+}
 
 
 class StudioError(Exception):

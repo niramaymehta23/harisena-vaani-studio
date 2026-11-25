@@ -6,10 +6,12 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { rand } from "./backdrops";
-import { fontStyle, type Look } from "./looks";
-import { clamp, OUT, revealFrames, Sticker } from "./parts";
-import { useLayout, useLook } from "./theme";
+import { clamp, OUT, rand } from "./drawing";
+import { fontStyle, headline, type Look } from "./looks";
+import { useManner } from "./manners";
+import type { Manner } from "./manners/kit";
+import { revealFrames, Sticker } from "./parts";
+import { MomentContext, useLayout, useLook } from "./theme";
 import type { PictureScene, Setting } from "./types";
 
 // A picture scene is an illustrated moment from the story, the way a motion designer would stage it: a setting drawn
@@ -46,8 +48,14 @@ const WATER: Record<string, [string, string]> = {
   pixel: ["#dcf0f9", "#9ccbe8"],
 };
 
-const shade = (look: Look, depth: number, water = false) => {
-  const [far, near] = (water ? WATER : LAND)[look.name];
+const shade = (
+  look: Look,
+  own: Manner["scenery"] | undefined,
+  depth: number,
+  kind: "land" | "water" | "built" = "land",
+) => {
+  const [far, near] =
+    own?.[kind] ?? (kind === "water" ? WATER : LAND)[look.name];
   return mixHex(far, near, depth);
 };
 
@@ -58,7 +66,8 @@ const Skyline: React.FC<{
   tall: number;
   colour: string;
   windows: string | null;
-}> = ({ seed, base, tall, colour, windows }) => {
+  below?: number; // how far past the foot of the frame it runs, for a filter that would show its lower edge
+}> = ({ seed, base, tall, colour, windows, below = 0 }) => {
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const blocks: React.ReactNode[] = [];
@@ -73,7 +82,7 @@ const Skyline: React.FC<{
         x={x}
         y={base - h}
         width={w + 2}
-        height={height - base + h}
+        height={height - base + h + below}
         fill={colour}
       />,
     );
@@ -118,11 +127,12 @@ const Skyline: React.FC<{
 };
 
 // A palace front: a wall, arched gateways and onion domes on towers.
-const Palace: React.FC<{ base: number; colour: string; light: string }> = ({
-  base,
-  colour,
-  light,
-}) => {
+const Palace: React.FC<{
+  base: number;
+  tall: number;
+  colour: string;
+  light: string;
+}> = ({ base, tall, colour, light }) => {
   const { width, height } = useVideoConfig();
   const u = Math.min(width, height) / 1080;
   const towers = width > height ? [0.3, 0.5, 0.7] : [0.12, 0.5, 0.88];
@@ -138,7 +148,7 @@ const Palace: React.FC<{ base: number; colour: string; light: string }> = ({
       {towers.map((t, i) => {
         const cx = t * width;
         const tw = (i === 1 ? 220 : 150) * u;
-        const top = base - (i === 1 ? 470 : 380) * u;
+        const top = base - (i === 1 ? 470 : 380) * tall * u;
         return (
           <g key={t}>
             <rect
@@ -205,6 +215,7 @@ const band = (
 
 const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
   const look = useLook();
+  const own = useManner()?.scenery;
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
   const u = Math.min(width, height) / 1080;
@@ -215,7 +226,7 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
   const floor = height * 0.74;
   // Shadows and glows are SVG filters, not CSS drop-shadow: Chrome rasterises CSS filters on SVG groups unreliably
   // while rendering, so whole layers vanished for single frames.
-  const shadow = "url(#pc-shadow)";
+  const shadow = own?.layer ?? "url(#pc-shadow)";
   const layers = (
     n: number,
     draw: (k: number, depth: number) => React.ReactNode,
@@ -232,8 +243,9 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
         seed={k * 40 + 3}
         base={floor + k * 70 * u}
         tall={(330 - k * 80) * u}
-        colour={shade(look, 0.25 + depth * 0.75)}
+        colour={shade(look, own, 0.25 + depth * 0.75, "built")}
         windows={k === 0 ? null : look.accent3}
+        below={own ? 60 * u : 0}
       />
     ));
   } else if (setting === "palace") {
@@ -244,14 +256,17 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
             seed={k * 11 + 70}
             base={floor - 40 * u + k * 30 * u}
             tall={(260 - k * 60) * u}
-            colour={shade(look, depth * 0.4)}
+            colour={shade(look, own, depth * 0.4, "built")}
             windows={null}
+            below={own ? 60 * u : 0}
           />
         ))}
         <g filter={shadow}>
           <Palace
             base={floor + 120 * u}
-            colour={shade(look, 0.85)}
+            // the looks drawn in manners keep the middle dome below a wide frame's title
+            tall={own && !vertical ? 0.72 : 1}
+            colour={shade(look, own, 0.85, "built")}
             light={look.accent3}
           />
         </g>
@@ -274,7 +289,7 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
                   k * 30 + ((frame * (k + 1) * 0.3) % 160),
                 )}
                 fill={mixHex(
-                  look.dark ? "#ffffff" : "#ffffff",
+                  own?.cloud ?? "#ffffff",
                   look.ground,
                   0.15 + k * 0.25,
                 )}
@@ -294,14 +309,14 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
               Math.sin(frame / (water ? 14 : 70) + k) * (water ? 28 : 12) * u,
               water ? 7 + k : 3 + k,
             )}
-            fill={shade(look, 0.1 + depth * 0.9, water)}
+            fill={shade(look, own, 0.1 + depth * 0.9, water ? "water" : "land")}
           />
         ))}
       </>
     );
   } else if (setting === "arch") {
     const cx = width / 2;
-    const top = height * (vertical ? 0.3 : 0.16);
+    const top = height * (vertical ? 0.3 : own ? 0.285 : 0.16);
     const w = width * (vertical ? 0.62 : 0.34);
     const archPath = (inset: number) =>
       `M ${cx - w / 2 + inset} ${floor} L ${cx - w / 2 + inset} ${top + w / 2} A ${w / 2 - inset} ${w / 2 - inset} 0 0 1 ${cx + w / 2 - inset} ${top + w / 2} L ${cx + w / 2 - inset} ${floor}`;
@@ -309,22 +324,27 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
     art = (
       <>
         <rect
-          x={0}
+          // past the frame's edges for a look that outlines it
+          x={own ? -60 : 0}
           y={floor}
-          width={width}
-          height={height - floor}
+          width={own ? width + 120 : width}
+          height={height - floor + (own ? 60 : 0)}
           // a mid shade: the near colour filled a quarter of the frame with one heavy block under the arch
-          fill={shade(look, 0.55)}
+          fill={shade(look, own, 0.55)}
+          filter={own?.layer}
         />
         {[0, 1, 2].map((k) => (
           <path
             key={k}
             d={archPath(k * 26 * u)}
             fill="none"
-            stroke={k === 0 ? glow : shade(look, 0.3 + k * 0.25)}
-            strokeWidth={(k === 0 ? 6 : 14) * u}
-            opacity={k === 0 ? 0.9 : 0.7}
-            filter={k === 0 ? "url(#pc-glow-arch)" : undefined}
+            stroke={k === 0 ? glow : shade(look, own, 0.3 + k * 0.25)}
+            strokeWidth={(k === 0 ? 6 : 14) * (own?.lines?.weight ?? 1) * u}
+            opacity={own?.lines ? 1 : k === 0 ? 0.9 : 0.7}
+            filter={
+              own?.lines?.filter ??
+              (k === 0 ? "url(#pc-glow-arch)" : undefined)
+            }
           />
         ))}
         {[-1, 1].map((side) => {
@@ -338,6 +358,7 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
                 rx={46 * u}
                 ry={14 * u}
                 fill={look.accent}
+                filter={own?.lines?.filter}
               />
               <path
                 d={`M 0 ${-70 * u * flick} Q ${18 * u} ${-30 * u} 0 ${-10 * u} Q ${-18 * u} ${-30 * u} 0 ${-70 * u * flick} Z`}
@@ -358,7 +379,7 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
             cx={rand(i + 3) * width}
             cy={rand(i + 90) * floor * 0.9}
             r={(1.5 + rand(i + 7) * 3) * u}
-            fill={look.dark ? "#ffffff" : look.ink}
+            fill={own?.star ?? (look.dark ? "#ffffff" : look.ink)}
             opacity={0.25 + 0.6 * Math.abs(Math.sin(frame / 14 + i))}
           />
         ))}
@@ -373,7 +394,7 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
               0,
               2 + k,
             )}
-            fill={shade(look, 0.5 + depth * 0.5)}
+            fill={shade(look, own, 0.5 + depth * 0.5)}
           />
         ))}
       </>
@@ -383,7 +404,7 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
     <svg
       width={width}
       height={height}
-      style={{ position: "absolute", inset: 0 }}
+      style={{ position: "absolute", inset: 0, scale: own?.zoom }}
     >
       <defs>
         <filter id="pc-shadow" x="-10%" y="-20%" width="120%" height="140%">
@@ -444,6 +465,9 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
   frames,
 }) => {
   const look = useLook();
+  const own = useManner();
+  const Front = own?.scenery.Front;
+  const moment = React.useContext(MomentContext);
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const { unit, vertical, pad, captionBottom } = useLayout();
@@ -476,6 +500,8 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
         [0.33, 0.78],
         [0.67, 0.8],
       ];
+  // The looks drawn in manners keep a wide frame's upper two chips below its title, which they touched.
+  const lower = (i: number) => (own && !vertical && i % 6 < 2 ? 0.05 : 0);
   const stampAt = 16;
   const stampIn = interpolate(frame, [stampAt, stampAt + 7], [2.2, 1], {
     ...clamp,
@@ -504,6 +530,12 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
           }}
         />
       </AbsoluteFill>
+      {Front ? (
+        // it comes in with the setting, over whatever was on screen before
+        <AbsoluteFill style={{ opacity: enter }}>
+          <Front {...moment} />
+        </AbsoluteFill>
+      ) : null}
       {/* light on the hero: a turning fan of rays, or a soft halo */}
       {scene.hero ? (
         <div
@@ -596,7 +628,10 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
           <div
             style={{
               ...fontStyle(look.display),
-              fontSize: (scene.title.length > 26 ? 70 : 92) * unit,
+              fontSize:
+                (scene.title.length > 26 ? 70 : 92) *
+                unit *
+                headline(look.display),
               lineHeight: 1.05,
               textWrap: "balance",
               color: look.ink,
@@ -622,7 +657,7 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
             style={{
               position: "absolute",
               left: sx * width,
-              top: sy * height + Math.sin(frame / 16 + i) * 8 * unit,
+              top: (sy + lower(i)) * height + Math.sin(frame / 16 + i) * 8 * unit,
               translate: "-50% -50%",
               scale: `${pop}`,
               rotate: `${(rand(i + 4) - 0.5) * 12}deg`,
@@ -650,6 +685,7 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
                     boxShadow: `${9 * unit}px ${9 * unit}px 0 ${look.accent2}`,
                   }
                 : {}),
+              ...own?.chip(unit, i),
             }}
           >
             {chip.text}
@@ -668,7 +704,7 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
             opacity: interpolate(frame, [stampAt, stampAt + 3], [0, 1], clamp),
             ...fontStyle(look.display),
             textTransform: "uppercase",
-            fontSize: 96 * unit,
+            fontSize: 96 * unit * headline(look.display),
             lineHeight: 1,
             color: look.accent,
             border: `${8 * unit}px solid ${look.accent}`,
@@ -680,6 +716,7 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
             textShadow: look.glow?.(look.accent),
             boxShadow: look.glow ? `0 0 30px ${look.accent}88` : undefined,
             whiteSpace: "nowrap",
+            ...own?.stamp?.(unit),
           }}
         >
           {scene.stamp}

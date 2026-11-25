@@ -2,7 +2,6 @@ import * as Phosphor from "@phosphor-icons/react";
 import React from "react";
 import {
   AbsoluteFill,
-  Easing,
   Img,
   interpolate,
   spring,
@@ -10,15 +9,12 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { fontStyle } from "./looks";
+import { clamp, OUT } from "./drawing";
+import { fontStyle, headline } from "./looks";
+import { useManner } from "./manners";
+import type { Mark } from "./manners/kit";
 import { PicturesContext, useLayout, useLook } from "./theme";
 import type { CaptionPage } from "./types";
-
-export const OUT = Easing.bezier(0.16, 1, 0.3, 1);
-export const clamp = {
-  extrapolateLeft: "clamp",
-  extrapolateRight: "clamp",
-} as const;
 
 // A springy 0 → 1 (with a little overshoot) starting at frame `at`.
 export const usePop = (at: number, stiffness = 170) => {
@@ -31,32 +27,111 @@ export const usePop = (at: number, stiffness = 170) => {
   });
 };
 
-// A graphic's frame: padded into its safe area and centred in it, sliding up into place and out again quickly.
+// Draws a graphic smaller when it is too tall for its room, so a long line never reaches the captions or his video.
+const Fit: React.FC<{
+  room: number;
+  align: "center" | "flex-start";
+  children: React.ReactNode;
+}> = ({ room, align, children }) => {
+  const box = React.useRef<HTMLDivElement>(null);
+  const [scale, setScale] = React.useState(1);
+  React.useLayoutEffect(() => {
+    // its own height, which words that are still landing don't change
+    setScale(Math.min(1, room / (box.current?.offsetHeight ?? room)));
+  }, [room, children]);
+  return (
+    <div
+      ref={box}
+      style={{
+        width: "100%",
+        flexShrink: 0,
+        display: "flex",
+        flexDirection: "column",
+        alignItems: align,
+        scale: scale < 1 ? `${scale}` : undefined,
+        transformOrigin: align === "center" ? "center" : "left center",
+      }}
+    >
+      {children}
+    </div>
+  );
+};
+
+// A graphic's frame: padded into its safe area and centred in it, sliding up into place and out again quickly. Its
+// `art`, when it has any and fills the frame, is drawn as big stickers: above the words in a Short, beside them in a
+// wide frame, in a third kept free for it. There is no small icon instead: a lone badge beside a headline read as a
+// stray mark.
 export const Stage: React.FC<{
   frames: number;
   align?: "center" | "flex-start";
-  aside?: boolean; // keep the right third of a wide frame free for the scene's stickers
+  art?: { names?: string[]; size: number; gap: number };
   children: React.ReactNode;
-}> = ({ frames, align = "flex-start", aside = false, children }) => {
+}> = ({ frames, align = "flex-start", art, children }) => {
+  const own = useManner();
   const frame = useCurrentFrame();
   const { pad, unit, vertical, split, full } = useLayout();
-  const room = aside && !vertical && !split ? full.w * 0.34 : 0;
   const enter = interpolate(frame, [0, 10], [1, 0], { ...clamp, easing: OUT });
   const leave = interpolate(frame, [frames - 6, frames], [0, 1], clamp);
+  const names = split ? [] : (art?.names ?? []);
+  const beside = names.length > 0 && !vertical;
+  // The cluster never grows past the room it has, so no sticker is cut off by the frame's edge.
+  const [spanX, spanY] = artSpan(names.length, !vertical);
+  const size = (art?.size ?? 0) * unit;
+  const body = (
+    <>
+      {names.length && vertical ? (
+        <div style={{ width: "100%", marginBottom: (art?.gap ?? 0) * unit }}>
+          <Art
+            names={names}
+            size={Math.min(size, (full.w - pad.left - pad.right) / spanX)}
+          />
+        </div>
+      ) : null}
+      {children}
+    </>
+  );
   return (
     <AbsoluteFill
       style={{
         paddingTop: pad.top,
         paddingBottom: pad.bottom,
         paddingLeft: pad.left,
-        paddingRight: pad.right + room,
+        paddingRight: pad.right + (beside ? full.w * 0.34 : 0),
         justifyContent: "center",
         alignItems: align,
         opacity: 1 - Math.max(enter * 0.9, leave),
         translate: `0px ${(enter * 70 - leave * 40) * unit}px`,
       }}
     >
-      {children}
+      {beside ? (
+        <div
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            right: pad.right * 0.6,
+            width: full.w * 0.34,
+            display: "flex",
+            alignItems: "center",
+          }}
+        >
+          <Art
+            names={names}
+            size={Math.min(
+              size * 1.15,
+              (full.w * 0.34) / spanX,
+              (full.h * 0.7) / spanY,
+            )}
+          />
+        </div>
+      ) : null}
+      {own ? (
+        <Fit room={full.h - pad.top - pad.bottom} align={align}>
+          {body}
+        </Fit>
+      ) : (
+        body
+      )}
     </AbsoluteFill>
   );
 };
@@ -139,7 +214,7 @@ export const Words: React.FC<{
   colour?: string;
   align?: "left" | "center";
   lineHeight?: number;
-  strip?: boolean; // set each line on a cut-paper highlight strip, in the paper and editorial looks
+  strip?: boolean; // set each line on the look's highlight strip
 }> = ({
   text,
   emphasis,
@@ -153,26 +228,29 @@ export const Words: React.FC<{
 }) => {
   const frame = useCurrentFrame();
   const look = useLook();
+  const own = useManner()?.strip;
   const { full, pad } = useLayout();
   const mask = emphasisMask(text, emphasis);
   // Shrink if the longest word wouldn't fit across the room the graphic has.
   const room = full.w - pad.left - pad.right;
   const longest = Math.max(...text.split(WORD_GAP).map((word) => word.length));
   const fitted = Math.min(
-    size,
+    size * headline(look.display),
     (room * 0.95) / (longest * (look.display.wide ?? 0.7)),
   );
   const strips =
     strip &&
-    (look.name === "paper" ||
+    (own !== undefined ||
+      look.name === "paper" ||
       look.name === "editorial" ||
       look.name === "pixel");
   // pixel sets its lines on sunny yellow blocks, like the text boxes of an old game
   const stripFill =
     look.name === "paper" || look.name === "pixel" ? look.accent3 : look.ink;
   const stripInk =
-    look.name === "paper" || look.name === "pixel" ? look.ink : look.ground;
-  const hotColour = look.accent;
+    own?.ink ??
+    (look.name === "paper" || look.name === "pixel" ? look.ink : look.ground);
+  const hotColour = strips && own ? own.hot : look.accent;
   const wipe = interpolate(frame, [start, start + 10], [0, 100], {
     ...clamp,
     easing: OUT,
@@ -212,33 +290,38 @@ export const Words: React.FC<{
     <div
       style={{
         ...fontStyle(look.display),
-        fontSize: strips ? fitted * 0.86 : fitted,
-        lineHeight: strips ? 1.32 : lineHeight,
+        fontSize: strips ? fitted * (own?.size ?? 0.86) : fitted,
+        lineHeight: strips ? (own?.lineHeight ?? 1.32) : lineHeight,
         color: strips ? stripInk : (colour ?? look.ink),
         textAlign: align,
         textWrap: "balance", // even lines, never one word left alone on the last
         textShadow: strips ? undefined : look.glow?.(look.accent),
         // pixel art stays square to the grid
-        rotate: strips && look.name !== "pixel" ? "-1.5deg" : undefined,
+        rotate:
+          strips && look.name !== "pixel"
+            ? (own?.tilt ?? "-1.5deg")
+            : undefined,
       }}
     >
       {strips ? (
         // One strip per line: the background is cloned onto every line the words wrap to, and wipes in.
         <span
-          style={{
-            backgroundImage: `linear-gradient(${stripFill}, ${stripFill})`,
-            backgroundRepeat: "no-repeat",
-            backgroundSize: `${wipe}% 100%`,
-            boxDecorationBreak: "clone",
-            WebkitBoxDecorationBreak: "clone",
-            padding: "0.02em 0.16em 0.06em",
-            filter:
-              look.name === "paper"
-                ? "drop-shadow(0 6px 6px rgba(42,34,24,0.25))"
-                : look.name === "pixel"
-                  ? `drop-shadow(8px 8px 0 ${look.accent2})`
-                  : "drop-shadow(6px 6px 0 rgba(0,0,0,0.25))",
-          }}
+          style={
+            own?.box(wipe) ?? {
+              backgroundImage: `linear-gradient(${stripFill}, ${stripFill})`,
+              backgroundRepeat: "no-repeat",
+              backgroundSize: `${wipe}% 100%`,
+              boxDecorationBreak: "clone",
+              WebkitBoxDecorationBreak: "clone",
+              padding: "0.02em 0.16em 0.06em",
+              filter:
+                look.name === "paper"
+                  ? "drop-shadow(0 6px 6px rgba(42,34,24,0.25))"
+                  : look.name === "pixel"
+                    ? `drop-shadow(8px 8px 0 ${look.accent2})`
+                    : "drop-shadow(6px 6px 0 rgba(0,0,0,0.25))",
+            }
+          }
         >
           {words}
         </span>
@@ -272,14 +355,22 @@ export const Icon: React.FC<{
   return <Component size={size} color={colour} weight={weight ?? look.icon} />;
 };
 
+// Draws an icon for a look that prints its stickers and badges in its own way (see manners/kit.tsx).
+const mark = (name: string, full: number): Mark =>
+  function draw(colour, weight, size = full) {
+    return <Icon name={name} size={size} colour={colour} weight={weight} />;
+  };
+
 // A generated illustration (already a die-cut sticker with its own white edge), with a soft shadow in the look's manner.
 const Illustration: React.FC<{ name: string; size: number }> = ({
   name,
   size,
 }) => {
   const look = useLook();
-  const shadow =
-    look.name === "editorial"
+  const own = useManner();
+  const shadow = own
+    ? own.picture(size)
+    : look.name === "editorial"
       ? `drop-shadow(${size * 0.03}px ${size * 0.04}px 0 rgba(0,0,0,0.2))`
       : look.name === "pixel"
         ? `drop-shadow(${size * 0.035}px ${size * 0.035}px 0 rgba(44,58,85,0.22))`
@@ -307,9 +398,13 @@ export const Sticker: React.FC<{
   colour: string;
 }> = ({ name, size, colour }) => {
   const look = useLook();
+  const own = useManner();
   const pictures = React.useContext(PicturesContext);
   if (pictures.includes(name)) {
     return <Illustration name={name} size={size} />;
+  }
+  if (own) {
+    return <own.Sticker size={size} colour={colour} mark={mark(name, size)} />;
   }
   const edge = Math.max(3, size * 0.035);
   const outline = (c: string) =>
@@ -454,6 +549,7 @@ export const Badge: React.FC<{
   hot?: boolean;
 }> = ({ name, size, hot }) => {
   const look = useLook();
+  const own = useManner();
   const pictures = React.useContext(PicturesContext);
   if (pictures.includes(name)) {
     return (
@@ -461,6 +557,9 @@ export const Badge: React.FC<{
         <Illustration name={name} size={size} />
       </div>
     );
+  }
+  if (own) {
+    return <own.Badge size={size} hot={!!hot} mark={mark(name, size)} />;
   }
   const styles: Record<string, [React.CSSProperties, string]> = {
     paper: [
@@ -572,12 +671,15 @@ export const Captions: React.FC<{
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const look = useLook();
+  const own = useManner();
   const layout = useLayout();
   const now = frame / fps;
   const page = pages.find((p) => now >= p.from && now < p.to);
   if (!page) return null;
   const pageFrame = Math.round((now - page.from) * fps);
   const size = (layout.vertical ? 56 : 46) * layout.unit;
+  // In a wide split they keep inside the look's own frame around the video, off its line.
+  const edges = underVideo ? own?.video.wide : undefined;
   const light = onVideo || look.dark;
   const ink = onVideo ? "#ffffff" : look.ink;
   const shadow = light
@@ -588,7 +690,10 @@ export const Captions: React.FC<{
       style={{
         justifyContent: "flex-end",
         alignItems: "center",
-        paddingBottom: layout.captionBottom,
+        paddingBottom: Math.max(
+          layout.captionBottom,
+          edges ? (edges.bottom + 46) * layout.unit : 0,
+        ),
         paddingRight: underVideo ? layout.full.w / 2 : 0,
       }}
     >
@@ -596,7 +701,8 @@ export const Captions: React.FC<{
         style={{
           ...fontStyle(look.caption),
           maxWidth: underVideo
-            ? layout.half.w - 120 * layout.unit
+            ? layout.half.w -
+              (edges ? (edges.side + 26) * 2 : 120) * layout.unit
             : layout.captionWidth,
           fontSize: size,
           lineHeight: 1.22,

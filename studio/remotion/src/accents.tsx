@@ -6,8 +6,9 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { rand } from "./backdrops";
+import { rand } from "./drawing";
 import type { Look } from "./looks";
+import { useManner } from "./manners";
 import { frameGeometry, useLook } from "./theme";
 
 // Collage accents: small abstract shapes — triangles, discs, zigzags, squiggles, halftone patches, tape — that pop in
@@ -295,6 +296,7 @@ export const Accents: React.FC<{
   art?: boolean;
 }> = ({ beat, frames, split, art = false }) => {
   const look = useLook();
+  const own = useManner()?.accents;
   const frame = useCurrentFrame();
   const { width, height, fps } = useVideoConfig();
   const g = frameGeometry(width, height);
@@ -304,7 +306,8 @@ export const Accents: React.FC<{
   // along the top they landed on the stickers.
   // The pixel look's clouds fill the top margin, so its shapes keep off it too.
   const top = (art && !split) || look.name === "pixel" ? 0.2 : 0;
-  const slots = (g.vertical ? SLOTS.vertical : SLOTS.wide).filter(
+  const places = own ? own.slots : SLOTS;
+  const slots = (g.vertical ? places.vertical : places.wide).filter(
     ([x, y]) => y > below && y > top && x > left,
   );
   // A different handful of shapes, in different places, for every scene.
@@ -312,19 +315,29 @@ export const Accents: React.FC<{
   const order = slots
     .map((slot, i) => ({ slot, key: rand(beat * 17 + i * 3.3) }))
     .sort((a, b) => a.key - b.key)
-    .slice(0, count);
-  const palette = colours(look);
+    .slice(0, own ? slots.length : count);
+  const palette = own ? own.colours : colours(look);
   const leave = interpolate(frame, [frames - 6, frames], [1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
   return (
-    <AbsoluteFill style={{ pointerEvents: "none" }}>
+    <AbsoluteFill
+      style={{
+        pointerEvents: "none",
+        clipPath: own?.margin
+          ? `inset(${(own.margin * Math.min(width, height)) / 1080}px)`
+          : undefined,
+      }}
+    >
       {order.map(({ slot: [x, y] }, i) => {
         const seed = beat * 31 + i * 7;
         const kind = KINDS[Math.floor(rand(seed) * KINDS.length)];
+        const [small, large] = own ? own.size : [60, 120];
         const size =
-          (kind === "tape" ? 150 : 60 + rand(seed + 1) * 60) * g.unit;
+          (kind === "tape" && !own
+            ? 150
+            : small + rand(seed + 1) * (large - small)) * g.unit;
         const pop = spring({
           frame: frame - 2 - i * 3,
           fps,
@@ -345,16 +358,24 @@ export const Accents: React.FC<{
               rotate:
                 look.name === "pixel"
                   ? "0deg"
-                  : `${spin + drift + (1 - pop) * -120}deg`,
+                  : `${(spin + drift) * (own?.spin ?? 1) + (1 - pop) * -120}deg`,
             }}
           >
-            <Shape
-              kind={kind}
-              size={size}
-              colour={palette[i % palette.length]}
-              look={look}
-              seed={seed}
-            />
+            {own ? (
+              <own.Shape
+                seed={seed}
+                size={size}
+                colour={palette[i % palette.length]}
+              />
+            ) : (
+              <Shape
+                kind={kind}
+                size={size}
+                colour={palette[i % palette.length]}
+                look={look}
+                seed={seed}
+              />
+            )}
           </div>
         );
       })}

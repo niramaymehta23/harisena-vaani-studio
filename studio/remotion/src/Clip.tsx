@@ -6,16 +6,20 @@ import {
   Sequence,
   staticFile,
   useCurrentFrame,
+  useDelayRender,
   useVideoConfig,
 } from "remotion";
 import { Accents } from "./accents";
 import { Backdrop } from "./backdrops";
-import { fontStyle, LOOKS } from "./looks";
-import { Captions, clamp, OUT } from "./parts";
+import { clamp, OUT } from "./drawing";
+import { fontStyle, type Look, LOOKS } from "./looks";
+import { type SharedLook, useManner } from "./manners";
+import { Captions } from "./parts";
 import { GraphicView } from "./scenes";
 import {
   frameGeometry,
   LookContext,
+  MomentContext,
   PicturesContext,
   QuietContext,
   SplitContext,
@@ -58,6 +62,29 @@ const placeOf = (scene: Scene | undefined, hasVideo: boolean): Place => {
   return scene.layout === "split" ? "half" : "hidden";
 };
 
+// Where the video is coming from and going to, and how far along (`t`): how much of the split-scene framing shows, and
+// how full-screen the video is (for the caption scrim).
+const moving = (
+  scenes: Scene[],
+  index: number,
+  sceneFrame: number,
+  hasVideo: boolean,
+) => {
+  const now = placeOf(scenes[index], hasVideo);
+  const before = index > 0 ? placeOf(scenes[index - 1], hasVideo) : now;
+  const t = interpolate(sceneFrame, [0, MOVE_FRAMES], [0, 1], {
+    ...clamp,
+    easing: OUT,
+  });
+  return {
+    before,
+    now,
+    t,
+    framed: (before === "half" ? 1 - t : 0) + (now === "half" ? t : 0),
+    fullness: (before === "full" ? 1 - t : 0) + (now === "full" ? t : 0),
+  };
+};
+
 const mix = (a: Rect, b: Rect, t: number): Rect => ({
   x: a.x + (b.x - a.x) * t,
   y: a.y + (b.y - a.y) * t,
@@ -75,22 +102,20 @@ const SpeakerVideo: React.FC<{
   joins: number[];
 }> = ({ scenes, index, sceneFrame, joins }) => {
   const look = useLook();
+  const own = useManner()?.video;
   const { width, height, fps } = useVideoConfig();
   const soft = softness(scenes, joins, useCurrentFrame() / fps);
   const g = frameGeometry(width, height);
   const rects = { full: g.stage, half: g.half, hidden: g.hidden };
   const scene = scenes[index];
-  const now = placeOf(scene, true);
-  const before = index > 0 ? placeOf(scenes[index - 1], true) : now;
+  const { before, now, t, framed, fullness } = moving(
+    scenes,
+    index,
+    sceneFrame,
+    true,
+  );
   if (before === "hidden" && now === "hidden") return null;
-  const t = interpolate(sceneFrame, [0, MOVE_FRAMES], [0, 1], {
-    ...clamp,
-    easing: OUT,
-  });
   const rect = mix(rects[before], rects[now], t);
-  // How much of the split-scene framing shows, and how full-screen the video is (for the caption scrim).
-  const framed = (before === "half" ? 1 - t : 0) + (now === "half" ? t : 0);
-  const fullness = (before === "full" ? 1 - t : 0) + (now === "full" ? t : 0);
   // Where his face sits across the frame: the nearest speaker scene's setting.
   const nearest =
     [...scenes.slice(0, index + 1)]
@@ -106,24 +131,33 @@ const SpeakerVideo: React.FC<{
       ? interpolate(sceneFrame, [0, seconds * fps], [1.0, 1.03], clamp)
       : 1.0;
   const u = g.unit;
+  const edges = own && (g.vertical ? own.vertical : own.wide);
   const inset =
-    {
-      paper: 44,
-      engraving: 64,
-      editorial: 0,
-      pixel: 52,
-    }[look.name] *
+    (edges?.side ??
+      { paper: 44, engraving: 64, editorial: 0, pixel: 52 }[
+        look.name as SharedLook
+      ]) *
     u *
     framed;
-  const top = g.vertical
-    ? inset +
-      (look.name === "paper" ||
-      look.name === "engraving" ||
-      look.name === "pixel"
-        ? 150 * u * framed
-        : 0)
-    : inset;
-  const frameStyle: React.CSSProperties = {
+  const top = edges
+    ? edges.top * u * framed
+    : g.vertical
+      ? inset +
+        (look.name === "paper" ||
+        look.name === "engraving" ||
+        look.name === "pixel"
+          ? 150 * u * framed
+          : 0)
+      : inset;
+  const bottom = edges ? edges.bottom * u * framed : inset;
+  const box = {
+    left: rect.x + inset,
+    top: rect.y + top,
+    width: rect.w - inset * 2,
+    height: rect.h - top - bottom,
+  };
+  // how the looks drawn here frame it; the others bring their own (see manners/)
+  const shared: Record<SharedLook, React.CSSProperties> = {
     paper: {
       border: `${12 * u * framed}px solid #fffaf1`,
       boxShadow: `0 ${18 * u}px ${40 * u}px rgba(42,34,24,${0.3 * framed})`,
@@ -150,7 +184,10 @@ const SpeakerVideo: React.FC<{
           }
         : {}),
     },
-  }[look.name];
+  };
+  const frameStyle = own
+    ? (framed > 0 && own.frame?.(u, framed)) || {}
+    : shared[look.name as SharedLook];
   // In a Short, the band's top and bottom edges fade into the blurred copy while he is full screen.
   const fade = g.vertical ? fullness : 0;
 
@@ -175,10 +212,7 @@ const SpeakerVideo: React.FC<{
       <div
         style={{
           position: "absolute",
-          left: rect.x + inset,
-          top: rect.y + top,
-          width: rect.w - inset * 2,
-          height: rect.h - top - inset,
+          ...box,
           overflow: "hidden",
           backgroundColor: fade > 0 ? "transparent" : "#000",
           borderRadius: 34 * u * fade,
@@ -229,6 +263,17 @@ const SpeakerVideo: React.FC<{
             ))
           : null}
       </div>
+      {own?.Over && framed > 0 ? (
+        <div
+          style={{
+            position: "absolute",
+            ...box,
+            rotate: frameStyle.rotate,
+          }}
+        >
+          <own.Over w={box.width} h={box.height} u={u} framed={framed} />
+        </div>
+      ) : null}
     </>
   );
 };
@@ -350,6 +395,28 @@ const SMALL_WORDS = new Set(
 const meaningful = (word: string) =>
   word.length > 2 && !SMALL_WORDS.has(word);
 
+// Fetches the fonts of a look that loads its own, holding the render until they are in. Says whether they are: nothing is
+// drawn before, since graphics are measured in them (see Stage).
+const useFonts = (look: Look) => {
+  const { delayRender, continueRender } = useDelayRender();
+  const [fonts] = React.useState(() =>
+    look.load
+      ? {
+          hold: delayRender(`Fetching the fonts of the ${look.name} look`),
+          done: Promise.all(look.load().map((font) => font.waitUntilDone())),
+        }
+      : undefined,
+  );
+  const [ready, setReady] = React.useState(!fonts);
+  React.useEffect(() => {
+    fonts?.done.then(() => setReady(true));
+  }, [fonts]);
+  React.useEffect(() => {
+    if (fonts && ready) continueRender(fonts.hold);
+  }, [fonts, ready, continueRender]);
+  return ready;
+};
+
 const ClipBody: React.FC<ClipProps> = ({
   scenes,
   captions,
@@ -358,6 +425,8 @@ const ClipBody: React.FC<ClipProps> = ({
   joins,
 }) => {
   const { fps, width, height } = useVideoConfig();
+  const ready = useFonts(useLook());
+  const own = useManner();
   const vertical = height > width;
   const frame = useCurrentFrame();
   const now = frame / fps;
@@ -366,10 +435,24 @@ const ClipBody: React.FC<ClipProps> = ({
   const active = scenes[index];
   const sceneFrame = frame - Math.round(active.from * fps);
   const place = placeOf(active, hasVideo);
+  const moment = {
+    beat: index,
+    beatFrame: sceneFrame,
+    split: moving(scenes, index, sceneFrame, hasVideo).framed,
+    splitWas: moving(scenes, index, 0, hasVideo).framed,
+  };
   const index_of = (scene: Scene) => scenes.indexOf(scene);
+  if (!ready) return null;
   return (
     <AbsoluteFill>
-      <Backdrop beat={index} beatFrame={sceneFrame} />
+      {own ? (
+        <svg width={0} height={0} style={{ position: "absolute" }}>
+          <defs>
+            <own.Defs />
+          </defs>
+        </svg>
+      ) : null}
+      <Backdrop {...moment} />
       {hasVideo ? (
         <SpeakerVideo
           scenes={scenes}
@@ -405,7 +488,9 @@ const ClipBody: React.FC<ClipProps> = ({
                   />
                 )}
                 <QuietContext.Provider value={scene.captions === false}>
-                  <GraphicView scene={scene} frames={frames} />
+                  <MomentContext.Provider value={{ ...moment, frame }}>
+                    <GraphicView scene={scene} frames={frames} />
+                  </MomentContext.Provider>
                 </QuietContext.Provider>
               </SplitContext.Provider>
             )}
@@ -430,10 +515,13 @@ const ClipBody: React.FC<ClipProps> = ({
 
 // One finished video: the look's backdrop, the speaker's video where the storyboard uses it, one graphic at a time,
 // captions in one place low in the frame, and one unbroken audio track.
-export const Clip: React.FC<ClipProps> = (props) => (
-  <LookContext.Provider value={LOOKS[props.style] ?? LOOKS.paper}>
-    <PicturesContext.Provider value={props.pictures ?? []}>
-      <ClipBody {...props} />
-    </PicturesContext.Provider>
-  </LookContext.Provider>
-);
+export const Clip: React.FC<ClipProps> = (props) => {
+  const look = LOOKS[props.style] ?? LOOKS.paper;
+  return (
+    <LookContext.Provider value={look}>
+      <PicturesContext.Provider value={props.pictures ?? []}>
+        <ClipBody key={look.name} {...props} />
+      </PicturesContext.Provider>
+    </LookContext.Provider>
+  );
+};

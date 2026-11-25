@@ -1,5 +1,14 @@
 export type Format = "short" | "long";
-export type LookName = "paper" | "engraving" | "editorial" | "pixel";
+export type LookName =
+  | "paper"
+  | "engraving"
+  | "editorial"
+  | "pixel"
+  | "folk"
+  | "watercolour"
+  | "riso"
+  | "sketchbook"
+  | "clay";
 
 // full: the graphic fills the screen. split: the speaker's video takes the top half (the left half in a long clip)
 // and the graphic sits in the other half.

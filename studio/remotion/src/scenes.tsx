@@ -5,14 +5,12 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { fontStyle } from "./looks";
+import { clamp, OUT } from "./drawing";
+import { fontStyle, headline } from "./looks";
+import { useManner } from "./manners";
 import { Picture as PictureMoment } from "./picture";
 import {
-  Art,
-  artSpan,
   Badge,
-  clamp,
-  OUT,
   Pop,
   revealFrames,
   Rise,
@@ -35,57 +33,6 @@ import type {
 } from "./types";
 
 type Props<S> = { scene: S; frames: number };
-
-// The scene's picture: big stickers when it has `art` and fills the frame, else nothing.
-const Picture: React.FC<{
-  art?: string[];
-  artSize: number;
-  gap: number;
-}> = ({ art, artSize, gap }) => {
-  const { unit, split, vertical, full, pad } = useLayout();
-  if (art && art.length && !split) {
-    // The cluster never grows past the room it has, so no sticker is cut off by the frame's edge.
-    const [spanX, spanY] = artSpan(art.length, !vertical);
-    if (!vertical) {
-      // In a wide frame the stickers stand in the right third, beside the text (see Stage's `aside`).
-      return (
-        <div
-          style={{
-            position: "absolute",
-            top: 0,
-            bottom: 0,
-            right: pad.right * 0.6,
-            width: full.w * 0.34,
-            display: "flex",
-            alignItems: "center",
-          }}
-        >
-          <Art
-            names={art}
-            size={Math.min(
-              artSize * 1.15 * unit,
-              (full.w * 0.34) / spanX,
-              (full.h * 0.7) / spanY,
-            )}
-          />
-        </div>
-      );
-    }
-    return (
-      <div style={{ width: "100%", marginBottom: gap * unit }}>
-        <Art
-          names={art}
-          size={Math.min(
-            artSize * unit,
-            (full.w - pad.left - pad.right) / spanX,
-          )}
-        />
-      </div>
-    );
-  }
-  // No small icon instead: a lone badge beside a headline read as a stray mark.
-  return null;
-};
 
 // A thin rule between rows, drawn across as its row appears.
 const Hairline: React.FC<{ at: number }> = ({ at }) => {
@@ -112,7 +59,7 @@ const Heading: React.FC<{ text: string; size: number }> = ({ text, size }) => {
     <div
       style={{
         ...fontStyle(look.display),
-        fontSize: size,
+        fontSize: size * headline(look.display),
         lineHeight: 1.05,
         textWrap: "balance",
         color: look.ink,
@@ -127,12 +74,7 @@ const Heading: React.FC<{ text: string; size: number }> = ({ text, size }) => {
 const Hook: React.FC<Props<HookScene>> = ({ scene, frames }) => {
   const { unit } = useLayout();
   return (
-    <Stage frames={frames} aside={!!scene.art?.length}>
-      <Picture
-        art={scene.art}
-        artSize={340}
-        gap={44}
-      />
+    <Stage frames={frames} art={{ names: scene.art, size: 340, gap: 44 }}>
       {scene.kicker ? (
         <Rise at={0} style={{ marginBottom: 30 * unit }}>
           <Tag text={scene.kicker} size={30 * unit} />
@@ -153,18 +95,18 @@ const Hook: React.FC<Props<HookScene>> = ({ scene, frames }) => {
 // One idea in a few words, as big as the frame allows: the quick beats between longer scenes.
 const Punch: React.FC<Props<PunchScene>> = ({ scene, frames }) => {
   const look = useLook();
+  const own = useManner();
   const { unit, split, vertical } = useLayout();
   // Beside the video in a wide frame the column is narrow: full size stacked one word a line up to the frame's edge.
   const narrow = split && !vertical;
   // A longer line under stickers runs three lines deep at full size and pushes its sub-line down into the captions.
   const crowded = scene.text.length > 16 && !!scene.art?.length && !split;
   return (
-    <Stage frames={frames} align="center" aside={!!scene.art?.length}>
-      <Picture
-        art={scene.art}
-        artSize={420}
-        gap={46}
-      />
+    <Stage
+      frames={frames}
+      align="center"
+      art={{ names: scene.art, size: 420, gap: 46 }}
+    >
       <Words
         text={scene.text}
         perWord={5}
@@ -182,6 +124,7 @@ const Punch: React.FC<Props<PunchScene>> = ({ scene, frames }) => {
               fontSize: 58 * unit * (look.flair.scale ?? 1),
               color: look.accent,
               textAlign: "center",
+              textWrap: own ? "balance" : undefined,
               textShadow: look.glow?.(look.accent),
             }}
           >
@@ -204,12 +147,9 @@ const Quote: React.FC<Props<QuoteScene>> = ({ scene, frames }) => {
   return (
     <Stage
       frames={frames}
-      aside={!!scene.art?.length}
       align={centred ? "center" : "flex-start"}
+      art={{ names: scene.art, size: 380, gap: 30 }}
     >
-      {scene.art && scene.art.length && !split ? (
-        <Picture art={scene.art} artSize={380} gap={30} />
-      ) : null}
       <div
         style={{
           display: "flex",
@@ -516,7 +456,7 @@ const List: React.FC<Props<ListScene>> = ({ scene, frames }) => {
                     ...fontStyle(look.display),
                     width: marker,
                     flexShrink: 0,
-                    fontSize: text * 1.15,
+                    fontSize: text * 1.15 * headline(look.display),
                     color: index === latest ? look.accent : look.soft,
                     textShadow: look.glow?.(look.accent),
                   }}
@@ -551,10 +491,7 @@ const Agna: React.FC<Props<AgnaScene>> = ({ scene, frames }) => {
   const stamp = interpolate(frame, [0, 8], [1.6, 1], { ...clamp, easing: OUT });
   const colour = look.accent;
   return (
-    <Stage frames={frames} aside={!!scene.art?.length}>
-      {scene.art && scene.art.length ? (
-        <Picture art={scene.art} artSize={380} gap={30} />
-      ) : null}
+    <Stage frames={frames} art={{ names: scene.art, size: 380, gap: 30 }}>
       <div
         style={{
           display: "flex",
@@ -668,7 +605,11 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
                   ...fontStyle(look.display),
                   textTransform: "none",
                   letterSpacing: "-0.02em",
-                  fontSize: (scene.lines.length > 3 ? 58 : 70) * unit * narrow,
+                  fontSize:
+                    (scene.lines.length > 3 ? 58 : 70) *
+                    unit *
+                    narrow *
+                    headline(look.display),
                   lineHeight: 1.08,
                   textWrap: "balance",
                   color: current ? look.ink : look.soft,
@@ -688,6 +629,7 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
 // The closing card: the line to remember, with rings rippling out behind it.
 const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
   const look = useLook();
+  const own = useManner();
   const frame = useCurrentFrame();
   const { unit, vertical, full, pad } = useLayout();
   const ring = look.accent;
@@ -719,12 +661,11 @@ const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
           );
         })}
       </AbsoluteFill>
-      <Stage frames={frames + 6} align="center" aside={!!scene.art?.length}>
-        <Picture
-          art={scene.art}
-          artSize={400}
-          gap={40}
-        />
+      <Stage
+        frames={frames + 6}
+        align="center"
+        art={{ names: scene.art, size: 400, gap: 40 }}
+      >
         <Words
           text={scene.text}
           perWord={3}
@@ -741,6 +682,7 @@ const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
                 lineHeight: 1.1,
                 color: look.accent,
                 textAlign: "center",
+                textWrap: own ? "balance" : undefined,
                 textShadow: look.glow?.(look.accent),
               }}
             >

@@ -1,5 +1,6 @@
 import { createContext, useContext } from "react";
 import { useVideoConfig } from "remotion";
+import type { Moment } from "./drawing";
 import { LOOKS, type Look } from "./looks";
 
 export const LookContext = createContext<Look>(LOOKS.paper);
@@ -10,6 +11,14 @@ export const SplitContext = createContext(false);
 // Whether the graphic being drawn keeps the captions off (`"captions": false`), so it may use their part of the frame.
 // Reserving it anyway left a full-screen graphic sitting high, with an empty band below it.
 export const QuietContext = createContext(false);
+// Where the clip is, for a part inside a scene that has to move with the backdrop behind it.
+export const MomentContext = createContext<Moment>({
+  beat: 0,
+  beatFrame: 0,
+  split: 0,
+  splitWas: 0,
+  frame: 0,
+});
 // Names of the clip's generated illustrations; a sticker with one of these names draws the picture, not an icon.
 export const PicturesContext = createContext<string[]>([]);
 

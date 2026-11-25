@@ -1,12 +1,60 @@
 import type { IconWeight } from "@phosphor-icons/react";
+import {
+  fontFamily as andika,
+  loadFont as loadAndika,
+} from "@remotion/google-fonts/Andika";
 import { loadFont as loadBricolage } from "@remotion/google-fonts/BricolageGrotesque";
+import {
+  fontFamily as caveat,
+  loadFont as loadCaveat,
+} from "@remotion/google-fonts/Caveat";
+import {
+  fontFamily as caveatBrush,
+  loadFont as loadCaveatBrush,
+} from "@remotion/google-fonts/CaveatBrush";
+import {
+  fontFamily as dela,
+  loadFont as loadDela,
+} from "@remotion/google-fonts/DelaGothicOne";
+import {
+  fontFamily as dmSans,
+  loadFont as loadDmSans,
+} from "@remotion/google-fonts/DMSans";
+import {
+  fontFamily as dmSerif,
+  loadFont as loadDmSerif,
+} from "@remotion/google-fonts/DMSerifDisplay";
+import {
+  fontFamily as fredoka,
+  loadFont as loadFredoka,
+} from "@remotion/google-fonts/Fredoka";
 import { loadFont as loadInstrument } from "@remotion/google-fonts/InstrumentSerif";
+import {
+  fontFamily as laila,
+  loadFont as loadLaila,
+} from "@remotion/google-fonts/Laila";
 import { loadFont as loadManrope } from "@remotion/google-fonts/Manrope";
+import {
+  fontFamily as nunito,
+  loadFont as loadNunito,
+} from "@remotion/google-fonts/Nunito";
 import { loadFont as loadPlayfair } from "@remotion/google-fonts/PlayfairDisplay";
 import { loadFont as loadPixelify } from "@remotion/google-fonts/PixelifySans";
 import { loadFont as loadJakarta } from "@remotion/google-fonts/PlusJakartaSans";
+import {
+  fontFamily as rozha,
+  loadFont as loadRozha,
+} from "@remotion/google-fonts/RozhaOne";
+import {
+  fontFamily as shantell,
+  loadFont as loadShantell,
+} from "@remotion/google-fonts/ShantellSans";
 import { loadFont as loadSilkscreen } from "@remotion/google-fonts/Silkscreen";
 import { loadFont as loadSpaceGrotesk } from "@remotion/google-fonts/SpaceGrotesk";
+import {
+  fontFamily as youngSerif,
+  loadFont as loadYoungSerif,
+} from "@remotion/google-fonts/YoungSerif";
 import type { LookName } from "./types";
 
 const latin = { subsets: ["latin" as const] };
@@ -31,10 +79,14 @@ export type Font = {
   tracking?: string;
   wide?: number; // average width of a character in ems, so headlines can be kept inside the frame
   scale?: number; // how much bigger an emphasised word is drawn, so a lighter accent face matches the headline
+  lining?: boolean; // even, full-height numerals from a face whose own numerals rise and fall ("1,000" read "1,ooo")
 };
 
+type Loading = { waitUntilDone: () => Promise<unknown> };
+
 // One art direction. Each takes the mood of a reference (palette, texture, energy) and draws motifs of its own, in
-// backdrops.tsx. Type is restrained: one clean face for headlines, one contrasting accent, one face for captions.
+// backdrops.tsx or, from folk on, in its own file in manners/. Type is restrained: one clean face for headlines, one
+// contrasting accent, one face for captions.
 export type Look = {
   name: LookName;
   dark: boolean;
@@ -53,6 +105,7 @@ export type Look = {
   caption: Font;
   icon: IconWeight;
   glow?: (colour: string) => string; // an optional text-shadow; no current look uses one
+  load?: () => Loading[]; // fetches the look's fonts; the first four looks load theirs with this file
 };
 
 export const LOOKS: Record<LookName, Look> = {
@@ -195,7 +248,162 @@ export const LOOKS: Record<LookName, Look> = {
     caption: { family: jakarta.fontFamily, weight: 800, tracking: "-0.01em" },
     icon: "fill",
   },
+  // Indian folk painting, after Pichwai and Madhubani cloths: a cream ground in a patterned border, a swaying toran of
+  // mango leaves and marigolds, a lotus pond, fine ink outlines, and lotus pink, leaf green and gold.
+  folk: {
+    name: "folk",
+    dark: false,
+    ground: "#f8efdc",
+    ink: "#42292f",
+    soft: "#7d635e",
+    accent: "#b23a5c",
+    accent2: "#5f8f6b",
+    accent3: "#dcae4f",
+    onAccent: "#fff6e6",
+    hotOnVideo: "#f3cf7a",
+    display: {
+      family: rozha,
+      weight: 400,
+      tracking: "-0.005em",
+      wide: 0.58,
+    },
+    flair: { family: rozha, weight: 400, scale: 1.04 },
+    body: { family: laila, weight: 700, tracking: "-0.005em" },
+    label: { family: laila, weight: 700, upper: true, tracking: "0.16em" },
+    caption: { family: laila, weight: 700 },
+    icon: "fill",
+    load: () => [
+      loadRozha("normal", { weights: ["400"], ...latin }),
+      loadLaila("normal", { weights: ["700"], ...latin }),
+    ],
+  },
+  // Storybook watercolour: soft washes that bleed and dry with a darker edge, loose ink grass, birds and a kite, and a
+  // warm bookish serif with handwritten asides.
+  watercolour: {
+    name: "watercolour",
+    dark: false,
+    ground: "#faf6ec",
+    ink: "#2f3a4a",
+    soft: "#66727f",
+    accent: "#c4513f",
+    accent2: "#6f9fc8",
+    accent3: "#efc56d",
+    onAccent: "#fffaf0",
+    hotOnVideo: "#f7d489",
+    display: {
+      family: youngSerif,
+      weight: 400,
+      tracking: "-0.015em",
+      wide: 0.58,
+      lining: true,
+    },
+    flair: { family: caveat, weight: 700, scale: 1.3 },
+    body: { family: andika, weight: 700, tracking: "-0.01em" },
+    label: { family: andika, weight: 700, upper: true, tracking: "0.16em" },
+    caption: { family: andika, weight: 700, tracking: "-0.005em" },
+    icon: "fill",
+    load: () => [
+      loadYoungSerif("normal", { weights: ["400"], ...latin }),
+      loadCaveat("normal", { weights: ["700"], ...latin }),
+      loadAndika("normal", { weights: ["700"], ...latin }),
+    ],
+  },
+  // A two-ink risograph print on cream stock: pink and teal laid over each other in halftone, never quite in register,
+  // with an unprinted margin and a heavy poster face.
+  riso: {
+    name: "riso",
+    dark: false,
+    ground: "#f6efdf",
+    ink: "#24394b",
+    soft: "#5e6f78",
+    accent: "#d93a66",
+    accent2: "#1f9e9a",
+    accent3: "#f9b3bf",
+    onAccent: "#fff8ea",
+    hotOnVideo: "#ffb0c0",
+    display: {
+      family: dela,
+      weight: 400,
+      tracking: "-0.01em",
+      wide: 0.74,
+    },
+    flair: {
+      family: dmSerif,
+      weight: 400,
+      style: "italic",
+      scale: 1.2,
+    },
+    body: { family: dmSans, weight: 700, tracking: "-0.02em" },
+    label: { family: dmSans, weight: 800, upper: true, tracking: "0.16em" },
+    caption: { family: dmSans, weight: 800, tracking: "-0.015em" },
+    icon: "fill",
+    load: () => [
+      loadDela("normal", { weights: ["400"], ...latin }),
+      loadDmSerif("italic", { weights: ["400"], ...latin }),
+      loadDmSans("normal", { weights: ["700", "800"], ...latin }),
+    ],
+  },
+  // Class notes: a page of a spiral notebook, pencil doodles that draw themselves, marker headlines and highlighter.
+  sketchbook: {
+    name: "sketchbook",
+    dark: false,
+    ground: "#fbf6e9",
+    ink: "#2d3550",
+    soft: "#666e88",
+    accent: "#d94f38",
+    accent2: "#4f8fd0",
+    accent3: "#ffe27a",
+    onAccent: "#fffdf4",
+    hotOnVideo: "#ffe27a",
+    display: {
+      family: shantell,
+      weight: 800,
+      tracking: "-0.02em",
+      wide: 0.62,
+    },
+    flair: { family: caveatBrush, weight: 400, scale: 1.16 },
+    body: { family: shantell, weight: 700, tracking: "-0.015em" },
+    label: { family: shantell, weight: 700, upper: true, tracking: "0.1em" },
+    caption: { family: nunito, weight: 800, tracking: "-0.005em" },
+    icon: "bold",
+    load: () => [
+      loadShantell("normal", { weights: ["700", "800"], ...latin }),
+      loadCaveatBrush("normal", { weights: ["400"], ...latin }),
+      loadNunito("normal", { weights: ["800"], ...latin }),
+    ],
+  },
+  // Soft clay: puffy pastel shapes modelled in soft light, like a stop-motion set, with rounded type.
+  clay: {
+    name: "clay",
+    dark: false,
+    ground: "#fbeee3",
+    ink: "#4a3b52",
+    soft: "#77667a",
+    accent: "#d8573c",
+    accent2: "#7ccbb4",
+    accent3: "#f7cf6b",
+    onAccent: "#fffaf4",
+    hotOnVideo: "#ffd98a",
+    display: {
+      family: fredoka,
+      weight: 700,
+      tracking: "-0.01em",
+      wide: 0.58,
+    },
+    flair: { family: fredoka, weight: 700, scale: 1.04 },
+    body: { family: nunito, weight: 900, tracking: "-0.015em" },
+    label: { family: nunito, weight: 900, upper: true, tracking: "0.14em" },
+    caption: { family: nunito, weight: 800, tracking: "-0.005em" },
+    icon: "fill",
+    load: () => [
+      loadFredoka("normal", { weights: ["700"], ...latin }),
+      loadNunito("normal", { weights: ["800", "900"], ...latin }),
+    ],
+  },
 };
+
+// How much smaller a headline is set in a wide face, so its lines break where the other looks' do.
+export const headline = (font: Font) => Math.min(1, 0.62 / (font.wide ?? 0.62));
 
 export const fontStyle = (font: Font): React.CSSProperties => ({
   fontFamily: font.family,
@@ -203,4 +411,5 @@ export const fontStyle = (font: Font): React.CSSProperties => ({
   fontStyle: font.style ?? "normal",
   textTransform: font.upper ? "uppercase" : "none",
   letterSpacing: font.tracking ?? "normal",
+  fontVariantNumeric: font.lining ? "lining-nums" : undefined,
 });
