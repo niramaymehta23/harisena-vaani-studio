@@ -2,7 +2,7 @@
 
 This folder turns one talk into finished videos. The web tool has already transcribed and translated it; from here,
 Claude Code does the rest on the user's Claude subscription. Never use a paid API for this work, with one exception
-the user chose: the clips' illustrations are generated with Gemini (see Pictures below), a few cents each.
+the user chose: the clips' illustrations are generated with Gemini (see Pictures below), a few pence each.
 
 From each talk come three things: **the whole talk** (the user uploads it with the English SRT), **short clips** for
 YouTube Shorts and Instagram Reels, and **long clips** for normal YouTube uploads.
@@ -121,23 +121,23 @@ The user changes it afterwards if they don't like it. Vary it across a talk's cl
 | `engraving` | Classic print: ivory, fine guilloché lines, a drawn ornamental frame, a serif. Weighty, for scripture and quotes |
 | `editorial` | Flat and bold: warm cream with Swiss blocks of orange, mustard and soft blue, deep green type. Clear, for lists and explanations |
 | `pixel` | Light pixel art: cream ground with a dot grid, stepped white clouds, green pixel hills, square sunny-yellow text blocks and hard soft-blue shadows. Playful, for fables, puzzles and vivid images |
-| `folk` * | Indian folk painting (Pichwai, Madhubani): cream ground, fine outlines, lotus and cow motifs, soft pastel pink, green and gold. Devotional, for Krishna, Bhagwan and palace stories, and scripture |
-| `watercolour` * | Storybook watercolour: soft washes and loose ink lines, like a children's picture book. Gentle, for story clips |
-| `riso` * | Risograph print: grainy two-ink prints (such as pink and teal on cream) with a slight misregister. Fresh for teenagers, for punchy agnas and modern-life examples |
-| `sketchbook` * | Notebook doodles: pencil and marker on lined cream paper, like class notes. For analogies, lists and step-by-step reasoning |
-| `clay` * | Soft clay: pastel 3D pictures that look like clay models. Playful, for light humour and everyday objects |
+| `folk` | Indian folk painting (Pichwai, Madhubani): cream ground, fine outlines, lotus and cow motifs, soft pastel pink, green and gold. Devotional, for Krishna, Bhagwan and palace stories, and scripture |
+| `watercolour` | Storybook watercolour: soft washes and loose ink lines, like a children's picture book. Gentle, for story clips |
+| `riso` | Risograph print: grainy two-ink prints (such as pink and teal on cream) with a slight misregister. Fresh for teenagers, for punchy agnas and modern-life examples |
+| `sketchbook` | Notebook doodles: pencil and marker on lined cream paper, like class notes. For analogies, lists and step-by-step reasoning |
+| `clay` | Soft clay: pastel 3D pictures that look like clay models. Playful, for light humour and everyday objects |
 
-\* Not built yet. The first clip that picks one builds it, the way `pixel` was built for its first clip: a look in
-`remotion/src/looks.ts` (fonts, colours, its backdrop in `backdrops.tsx`, and its entry in every per-look map in
-`Clip.tsx`, `parts.tsx`, `picture.tsx` and `accents.tsx`), the `LookName` type in `types.ts`, and `STYLES`,
-`PICTURE_STYLES` and `LOOK_GROUNDS` in `tools/studio.py`. Every existing look must render exactly as before.
+The first four are drawn inside the shared parts in `remotion/src/`. Each of the other five is a file of its own in
+`remotion/src/manners/`, and a further look is made the same way: its file, its entry in `manners/index.ts`, its name in
+`types.ts`, its fonts and colours (its moving pictures' too) in `looks.ts`, and `STYLES`, `PICTURE_STYLES` and
+`LOOK_GROUNDS` in `tools/studio.py`. `tests/test_studio_looks.py` and `tests/test_studio_motions.py` check they agree.
+Every look already there must render exactly as before.
 
 **Same story, same look.** Clips that tell the same story or show the same things (a Short and a long clip of the
 same Akbar and Birbal story, two clips with the same mango and gold chain) share one style and the same pictures, so
 the shawl or the mango looks the same wherever it appears. Pictures are kept per style in the talk's `pictures/`, so
-give them the same names and they are reused. Clips about different things should look different: vary the style, and
-further new looks are welcome, built in `remotion/src/looks.ts` and kept light. Don't reuse a look just because it
-exists, and don't avoid an unbuilt one because building it is work.
+give them the same names and the same words, and they are reused. Clips about different things should look different:
+vary the style, and further new looks are welcome, kept light. Don't reuse a look just because it was used before.
 
 All looks are light. The user found dark looks, and a neon one most of all, wrong for a spiritual talk: keep to greens,
 pastels, creams, beige, oranges and soft blues. The user likes the engraving look best so far (rich paper texture, fine
@@ -165,22 +165,72 @@ Describe the object exactly (a mango is not an orange), alone, with no text. Eac
 (cut paper, flat editorial, engraved print), as die-cut stickers. Don't use them for ideas with no object:
 a sparkle, a question mark or a tick says nothing, so leave such a scene without art instead. Then run
 `pictures <talk> <numbers>`: it makes any picture not made yet for that look (kept in the talk's `pictures/<style>/`, so
-clips share them), and writes `pictures.jpg` in the clip's folder. Look at it closely, and remake a bad one with
-`--redo <name>` after changing its description. The Gemini key comes from `GEMINI_API_KEY` or the macOS Keychain item
-`harisena-gemini`; never put it in a file. Small compare-row badges may still use Phosphor icons, but keep one kind
-per table.
+clips share them), and writes `pictures.jpg` in the clip's folder. The Gemini key comes from `GEMINI_API_KEY` or the
+macOS Keychain item `harisena-gemini`; never put it in a file. Small compare-row badges may still use Phosphor icons,
+but keep one kind per table.
+
+**The cheap model makes them.** A picture from Gemini's cheap model costs about 2.5p and one from the Pro model about
+10p, so Pro is only for what the cheap one can't draw. Look at `pictures.jpg` closely. If a picture is wrong, reword its
+description to ask for what is missing, and make it again:
+
+```bash
+python3 tools/studio.py pictures <talk> <number> --redo mango --why "the leaf is missing"
+```
+
+If the cheap model has tried the final words and the picture is still wrong, use `--pro mango --why "..."` instead; it
+refuses before that. A picture that is plainly too hard from the start, with many exact parts that must all be right,
+can say so in the storyboard:
+
+```json
+"pictures": {"mango": {"description": "a ripe Alphonso mango ...", "complex": "why the cheap model can't draw it"}}
+```
+
+Keep that rare: the check warns about each one. The talk's `pictures-log.md` records every picture, the model that made
+it and why it was made again. Tell the user what Pro was used for.
+
+**Moving pictures.** Some lines are about something happening: time running out, a flame that keeps burning, a boat
+taking you across. Twelve drawings move, and cost nothing:
+
+| | |
+| --- | --- |
+| `bell` swings | `hourglass` runs out and turns over |
+| `boat` rocks on the water | `lotus` opens and closes |
+| `book` turns a page | `mala`'s beads pass |
+| `clock`'s hands go round | `sapling` sways |
+| `diya`'s flame flickers | `scales` tip |
+| `flag` flies | `wheel` turns |
+
+List the ones a storyboard uses, then use a name wherever a picture's name goes: `art`, a picture scene's `hero`, the
+icons of a compare, a list or a story. (Some are the names of plain icons too: without the list, `bell` is the icon.)
+
+```json
+"motions": ["hourglass", "diya"]
+```
+
+Each look draws them in its own colours and manner, beside its still pictures. Use one when he names that very thing and
+its movement is the point, once or twice a clip. Anything else is a generated picture, never a motion that is only
+close. A name is a picture or a motion, not both.
+
+A talk can have Lottie files of its own too, such as one drawn in Glaxnimate: put it in `<talk>/motions/<name>.json` and
+use its name like the rest. It keeps its own colours, except paint named after one of the roles in `tools/motions.py`
+(`gold`, `line`), which takes the look's. It must be drawn shapes only: a file over 1 MB, or with text, images or
+expressions, is refused. The rules for pictures hold for it: exactly the thing, no people, light colours; and it should
+loop without a jump.
+
+`tools/motions.py` draws the twelve. To change one or add another, edit it there, run it (`--check` says which files
+differ), and look at it in all nine looks, big and as a small badge.
 
 **Picture scenes.** For the moment a story is set (a king's court, a well of water, a mango offered under an arch, a
 summer sky, a city at night), stage it as a `picture`. `setting` is one of `city`, `palace`, `water`, `hills`, `arch`
-or `sky`, drawn in layers of one colour for depth; `hero` is the object at its centre (one of the pictures); `chips` are short
-phrases from the speech that float around it like speech bubbles, appearing at their `at`; `stamp` slams a short
-exclamation across it; `effect` adds turning light `rays` or falling sparkles (`fall`). Use them for a few key story
-beats per clip, not every scene. They may stay up to 12s.
+or `sky`, drawn in layers of one colour for depth; `hero` is the object at its centre (a picture or a motion); `chips`
+are short phrases from the speech that float around it like speech bubbles, appearing at their `at`; `stamp` slams a
+short exclamation across it; `effect` adds turning light `rays` or falling sparkles (`fall`). Use them for a few key
+story beats per clip, not every scene. They may stay up to 12s.
 
 **Keep him on screen.** The real video of Guruhari Prabodh Swamiji is the heart of every clip: keep it on screen (full
 screen or split) for well over half of each clip, around 60-75%. Pictures, stickers and graphics support his words;
 they never replace him for long stretches. Every full-screen graphic also gets a few small collage shapes around it,
-and hook and punch lines in the paper and editorial looks sit on cut-paper strips; both happen automatically.
+and hook and punch lines in most looks sit on strips (cut paper, a brush of paint, marker); both happen automatically.
 
 **Using inspiration.** References the user shares are a toolbox, not a checklist: keep what already works, and pick
 the few ideas that suit this clip. Notes on liked references so far: Vox-style cut-out collage with highlight-strip
@@ -195,8 +245,8 @@ found it unnecessary. A kicker sets up the line ("Arjuna asked Lord Krishna"), o
 **Icons.** Small icons only mark the rows of a compare, the items of a list and the lines of a story (`icon`, and a
 compare row's `left_icon`), and only when every row or item has one. Names are kebab-case
 [Phosphor](https://phosphoricons.com) icons such as `hands-praying` or `book-open-text`, or one of the storyboard's
-pictures; the check rejects unknown names. A scene itself takes no `icon`: a lone badge beside a headline reads as a
-stray mark, so show the object as `art` instead, or nothing. Never an icon that depicts a person's face.
+pictures or motions; the check rejects unknown names. A scene itself takes no `icon`: a lone badge beside a headline
+reads as a stray mark, so show the object as `art` instead, or nothing. Never an icon that depicts a person's face.
 
 **Captions** show the subtitle's words plainly, with no word-by-word highlight: the SRT only times whole chunks, so a
 lit word would drift off the speech.
@@ -281,6 +331,9 @@ every later talk benefits, and tell them you did.
 
 ## Things to know
 
+- `archive/` holds the finished work of earlier talks, kept as it was; its `README.md` lists it. Nothing here reads it
+  and nothing in it is ever deleted. To work on a talk again, move its folder back into `talks/`. Put a talk there only
+  when the user asks.
 - `prepare` cuts any silence over 5s out of a clip (he drinks water, waits for the hall), keeping half a second each
   side; the cut is a join like any other, so cover it with a graphic. The sound comes from the video's own soundtrack
   when there is a video: a separate audio download can be offset from the picture.

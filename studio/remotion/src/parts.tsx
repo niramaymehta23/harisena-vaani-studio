@@ -12,7 +12,8 @@ import {
 import { clamp, OUT } from "./drawing";
 import { fontStyle, headline } from "./looks";
 import { useManner } from "./manners";
-import type { Mark } from "./manners/kit";
+import { Whole, type Mark } from "./manners/kit";
+import { movingMark, MovingSticker, useMotion } from "./motion";
 import { PicturesContext, useLayout, useLook } from "./theme";
 import type { CaptionPage } from "./types";
 
@@ -358,6 +359,13 @@ export const Icon: React.FC<{
 // Draws an icon for a look that prints its stickers and badges in its own way (see manners/kit.tsx).
 const mark = (name: string, full: number): Mark =>
   function draw(colour, weight, size = full) {
+    if (weight === "whole" || weight === "flat") {
+      return (
+        <Whole size={size}>
+          <Icon name={name} size={size} colour={colour} weight="duotone" />
+        </Whole>
+      );
+    }
     return <Icon name={name} size={size} colour={colour} weight={weight} />;
   };
 
@@ -400,11 +408,21 @@ export const Sticker: React.FC<{
   const look = useLook();
   const own = useManner();
   const pictures = React.useContext(PicturesContext);
+  const moving = useMotion(name);
   if (pictures.includes(name)) {
     return <Illustration name={name} size={size} />;
   }
   if (own) {
-    return <own.Sticker size={size} colour={colour} mark={mark(name, size)} />;
+    return (
+      <own.Sticker
+        size={size}
+        colour={colour}
+        mark={moving ? movingMark(moving, look.motion, size) : mark(name, size)}
+      />
+    );
+  }
+  if (moving) {
+    return <MovingSticker data={moving} size={size} colour={colour} />;
   }
   const edge = Math.max(3, size * 0.035);
   const outline = (c: string) =>
@@ -551,10 +569,11 @@ export const Badge: React.FC<{
   const look = useLook();
   const own = useManner();
   const pictures = React.useContext(PicturesContext);
-  if (pictures.includes(name)) {
+  const moving = useMotion(name);
+  if (moving || pictures.includes(name)) {
     return (
       <div style={{ width: size, height: size, flexShrink: 0 }}>
-        <Illustration name={name} size={size} />
+        <Sticker name={name} size={size} colour={look.accent} />
       </div>
     );
   }

@@ -9,7 +9,7 @@ import {
   usePassage,
 } from "../drawing";
 import { LOOKS } from "../looks";
-import { type Manner, type Mark, Silhouette, useFilterId } from "./kit";
+import { type Manner, type Mark } from "./kit";
 
 // A risograph print: two inks, pink and teal, laid down one after the other on cream paper. Each is a screen of dots
 // that is darker where the dots are larger, the two never line up quite the same way twice, and an unprinted margin
@@ -541,7 +541,6 @@ const Printed: React.FC<{ size: number; colour: string; mark: Mark }> = ({
   colour,
   mark,
 }) => {
-  const id = useFilterId();
   const other = colour === TEAL ? PINK : TEAL;
   const pass = (x: number, y: number): React.CSSProperties => ({
     position: "absolute",
@@ -552,13 +551,10 @@ const Printed: React.FC<{ size: number; colour: string; mark: Mark }> = ({
     <div
       style={{ position: "relative", width: size, height: size, lineHeight: 0 }}
     >
-      <svg width={0} height={0} style={{ position: "absolute" }}>
-        <Silhouette id={id} size={size} />
-      </svg>
-      <div style={{ ...pass(0.022, 0.018), filter: `url(#${id})` }}>
+      <div style={pass(0.022, 0.018)}>
         {mark(
           colour === PINK ? ROSE : colour === TEAL ? AQUA : colour,
-          "duotone",
+          "whole",
         )}
       </div>
       <div
@@ -574,7 +570,7 @@ const Printed: React.FC<{ size: number; colour: string; mark: Mark }> = ({
             maskComposite: "intersect",
           }}
         >
-          <div style={{ filter: `url(#${id})` }}>{mark(other, "duotone")}</div>
+          {mark(other, "flat")}
         </div>
       </div>
       <div style={pass(-0.01, -0.008)}>

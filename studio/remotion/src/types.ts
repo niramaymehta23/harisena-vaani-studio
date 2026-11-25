@@ -1,3 +1,5 @@
+import type { LottieAnimationData } from "@remotion/lottie";
+
 export type Format = "short" | "long";
 export type LookName =
   | "paper"
@@ -112,5 +114,6 @@ export type ClipProps = {
   scenes: Scene[];
   captions: CaptionPage[];
   pictures?: string[]; // names of generated illustrations in public/pictures/<name>.png
+  motions?: Record<string, LottieAnimationData>; // the moving pictures the storyboard lists, by name
   joins?: number[]; // clip times where two pieces of the recording meet, each under a full-screen graphic
 };

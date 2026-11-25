@@ -55,6 +55,7 @@ import {
   fontFamily as youngSerif,
   loadFont as loadYoungSerif,
 } from "@remotion/google-fonts/YoungSerif";
+import type { Palette } from "./motion";
 import type { LookName } from "./types";
 
 const latin = { subsets: ["latin" as const] };
@@ -104,6 +105,7 @@ export type Look = {
   label: Font; // tags, the brand
   caption: Font;
   icon: IconWeight;
+  motion: Palette; // the colours of a moving picture's parts
   glow?: (colour: string) => string; // an optional text-shadow; no current look uses one
   load?: () => Loading[]; // fetches the look's fonts; the first four looks load theirs with this file
 };
@@ -143,6 +145,16 @@ export const LOOKS: Record<LookName, Look> = {
     },
     caption: { family: jakarta.fontFamily, weight: 800, tracking: "-0.01em" },
     icon: "fill",
+    motion: {
+      red: "#d4502a",
+      gold: "#e7b04a",
+      green: "#6d9b78",
+      pink: "#e39a86",
+      brown: "#a9754a",
+      blue: "#6fa7a5",
+      pale: "#fffaf1",
+      dark: "#23201b",
+    },
   },
   // An engraved print: ivory paper, fine guilloché lines and a drawn ornamental frame, a high-contrast serif.
   engraving: {
@@ -177,6 +189,16 @@ export const LOOKS: Record<LookName, Look> = {
     },
     caption: { family: manrope.fontFamily, weight: 800 },
     icon: "regular",
+    motion: {
+      red: "#b5553f",
+      gold: "#c9a35a",
+      green: "#8f9a6c",
+      pink: "#cf9c8c",
+      brown: "#9c7a52",
+      blue: "#8a9c9a",
+      pale: "#f8f2e4",
+      dark: "",
+    },
   },
   // Flat, grainy editorial, in light colours: warm cream with Swiss-style blocks of orange, mustard and soft blue, deep
   // green type, a chunky grotesque and a fine italic.
@@ -212,6 +234,16 @@ export const LOOKS: Record<LookName, Look> = {
     },
     caption: { family: jakarta.fontFamily, weight: 800, tracking: "-0.01em" },
     icon: "duotone",
+    motion: {
+      red: "#e2603a",
+      gold: "#f0bf4c",
+      green: "#4f8a74",
+      pink: "#f0a58d",
+      brown: "#c0794a",
+      blue: "#86b8d4",
+      pale: "#fffaf0",
+      dark: "",
+    },
   },
   // Light pixel art, like an old storybook game in daylight: a cream ground with a faint grid, stepped clouds and
   // green pixel hills, soft blue and sunny yellow blocks with hard square shadows, a pixel face for headlines and a
@@ -247,6 +279,16 @@ export const LOOKS: Record<LookName, Look> = {
     },
     caption: { family: jakarta.fontFamily, weight: 800, tracking: "-0.01em" },
     icon: "fill",
+    motion: {
+      red: "#e5733a",
+      gold: "#f5c74f",
+      green: "#8cc07a",
+      pink: "#f2a7b5",
+      brown: "#b97a4b",
+      blue: "#7fbde3",
+      pale: "#fffaf0",
+      dark: "#2c3a55",
+    },
   },
   // Indian folk painting, after Pichwai and Madhubani cloths: a cream ground in a patterned border, a swaying toran of
   // mango leaves and marigolds, a lotus pond, fine ink outlines, and lotus pink, leaf green and gold.
@@ -272,6 +314,17 @@ export const LOOKS: Record<LookName, Look> = {
     label: { family: laila, weight: 700, upper: true, tracking: "0.16em" },
     caption: { family: laila, weight: 700 },
     icon: "fill",
+    motion: {
+      red: "#b23a5c",
+      gold: "#dcae4f",
+      green: "#5f8f6b",
+      pink: "#e6a6b3",
+      brown: "#a8714d",
+      blue: "#82b3a8",
+      pale: "#fff6e6",
+      dark: "#42292f",
+      glow: "",
+    },
     load: () => [
       loadRozha("normal", { weights: ["400"], ...latin }),
       loadLaila("normal", { weights: ["700"], ...latin }),
@@ -302,6 +355,16 @@ export const LOOKS: Record<LookName, Look> = {
     label: { family: andika, weight: 700, upper: true, tracking: "0.16em" },
     caption: { family: andika, weight: 700, tracking: "-0.005em" },
     icon: "fill",
+    motion: {
+      red: "#c4513f",
+      gold: "#efc56d",
+      green: "#8fb07d",
+      pink: "#e5a3a0",
+      brown: "#b58a63",
+      blue: "#6f9fc8",
+      pale: "#fffaf0",
+      dark: "",
+    },
     load: () => [
       loadYoungSerif("normal", { weights: ["400"], ...latin }),
       loadCaveat("normal", { weights: ["700"], ...latin }),
@@ -337,6 +400,17 @@ export const LOOKS: Record<LookName, Look> = {
     label: { family: dmSans, weight: 800, upper: true, tracking: "0.16em" },
     caption: { family: dmSans, weight: 800, tracking: "-0.015em" },
     icon: "fill",
+    motion: {
+      red: "#f07c9a",
+      gold: "#f9b3bf",
+      green: "#8fd0c8",
+      pink: "#f9b3bf",
+      brown: "#8fd0c8",
+      blue: "#4fb5b0",
+      pale: "#fffaf0",
+      dark: "",
+      glow: "#f9b3bf",
+    },
     load: () => [
       loadDela("normal", { weights: ["400"], ...latin }),
       loadDmSerif("italic", { weights: ["400"], ...latin }),
@@ -366,6 +440,16 @@ export const LOOKS: Record<LookName, Look> = {
     label: { family: shantell, weight: 700, upper: true, tracking: "0.1em" },
     caption: { family: nunito, weight: 800, tracking: "-0.005em" },
     icon: "bold",
+    motion: {
+      red: "#f08a78",
+      gold: "#ffe27a",
+      green: "#8cc474",
+      pink: "#f6b3c0",
+      brown: "#c79a6b",
+      blue: "#8fc0ee",
+      pale: "#fffdf6",
+      dark: "",
+    },
     load: () => [
       loadShantell("normal", { weights: ["700", "800"], ...latin }),
       loadCaveatBrush("normal", { weights: ["400"], ...latin }),
@@ -395,6 +479,18 @@ export const LOOKS: Record<LookName, Look> = {
     label: { family: nunito, weight: 900, upper: true, tracking: "0.14em" },
     caption: { family: nunito, weight: 800, tracking: "-0.005em" },
     icon: "fill",
+    motion: {
+      red: "#ef7f63",
+      gold: "#f7cf6b",
+      green: "#8fcfa9",
+      pink: "#f6b3c0",
+      brown: "#d39a73",
+      blue: "#a9d3ea",
+      pale: "#fff6ec",
+      dark: "#4a3b52",
+      shade: "",
+      glow: "",
+    },
     load: () => [
       loadFredoka("normal", { weights: ["700"], ...latin }),
       loadNunito("normal", { weights: ["800", "900"], ...latin }),

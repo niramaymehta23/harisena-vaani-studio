@@ -19,7 +19,13 @@ import {
   usePop,
   Words,
 } from "./parts";
-import { PicturesContext, sizeFor, useLayout, useLook } from "./theme";
+import {
+  MotionsContext,
+  PicturesContext,
+  sizeFor,
+  useLayout,
+  useLook,
+} from "./theme";
 import type {
   AgnaScene,
   CompareScene,
@@ -204,15 +210,18 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
   const { fps } = useVideoConfig();
   const { unit, split, full, pad, vertical } = useLayout();
   const pictures = React.useContext(PicturesContext);
+  const motions = React.useContext(MotionsContext);
   const reveals = revealFrames(scene.rows, scene.from, frames, fps);
   const widest = Math.max(
     ...scene.rows.flatMap((row) => [row.left.length, row.right.length]),
   );
   // Fewer rows get bigger type; only long phrases make it smaller.
   const rows = scene.rows.length;
-  // Generated pictures need room to be recognised; plain icon badges can be smaller.
+  // Generated and moving pictures need room to be recognised; plain icon badges can be smaller.
   const marks = scene.rows.flatMap((row) => [row.left_icon, row.icon]);
-  const drawn = marks.some((name) => name && pictures.includes(name));
+  const drawn = marks.some(
+    (name) => name && (pictures.includes(name) || name in motions),
+  );
   const iconShare = drawn ? 1.6 : 1.3;
   const iconColumns =
     (scene.rows.some((row) => row.left_icon) ? 1 : 0) +

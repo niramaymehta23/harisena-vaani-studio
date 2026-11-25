@@ -66,6 +66,10 @@ HOLD_SECONDS = {"full": 8.0, "split": 15.0, "hook": 4.5, "speaker": 15.0, "pictu
 STYLES = ("paper", "engraving", "editorial", "pixel", "folk", "watercolour", "riso", "sketchbook", "clay")
 LAYOUTS = ("full", "split")
 ICON_INDEX = REMOTION / "node_modules" / "@phosphor-icons" / "react" / "dist" / "index.d.ts"
+MOTIONS = REMOTION / "src" / "motions"  # the studio's moving pictures, drawn by motions.py
+MOTION_BYTES = 1_000_000  # it becomes part of the clip's props
+MOTION_LAYERS = (0, 1, 3, 4)  # Lottie's nested drawing, solid, empty and shape layers
+KEBAB = r"[a-z0-9]+(-[a-z0-9]+)*"
 # Generated illustrations (Gemini). The key comes from GEMINI_API_KEY, or the macOS Keychain item below; never a file.
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 KEYCHAIN_ITEM = "harisena-gemini"
@@ -708,40 +712,129 @@ def icon_names() -> set[str] | None:
     return {re.sub(r"(?<!^)(?=[A-Z0-9])", "-", name).lower() for name in names}
 
 
-def _check_icons(scene: dict, name: str, known: set[str] | None, pictures: set[str] = frozenset()) -> list[str]:
+def motion_files(folder: Path) -> dict[str, Path]:
+    """The moving pictures a talk's storyboards can name: the studio's own, and any Lottie file in its motions folder."""
+    return {path.stem: path for place in (MOTIONS, folder / "motions") for path in sorted(place.glob("*.json"))}
+
+
+def read_motion(path: Path) -> dict:
+    """A moving picture's Lottie data, if a clip can play it."""
+
+    def refuse(why: str = "it isn't a Lottie JSON file, or it is damaged."):
+        raise StudioError(f"{path.name} can't be used as a moving picture: {why}")
+
+    def objects(value) -> bool:
+        return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+    if path.stat().st_size > MOTION_BYTES:
+        refuse(f"it is over {MOTION_BYTES // 1_000_000} MB.")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        json.dumps(data, allow_nan=False)  # the clip's props can't hold an endless number
+    except (ValueError, RecursionError):
+        refuse()
+    numbers = ("fr", "ip", "op", "w", "h")
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), (int, float)) for key in numbers):
+        refuse()
+    if not objects(data.get("layers")) or not objects(data.get("assets", [])) or not isinstance(data.get("v", ""), str):
+        refuse()
+    if re.match(r"[0-3]\.|4\.0|4\.1\.[0-8]$", data.get("v", "")):
+        refuse("it is from a version of Lottie too old to play. Export it again.")
+    if min(data["fr"], data["w"], data["h"]) <= 0 or data["op"] - data["ip"] < 1 or not data["layers"]:
+        refuse("it has nothing to play.")
+    if data.get("segments"):
+        refuse("it comes in several files. Export it as one.")
+    # the player fetches the fonts and pictures a file names, even those it never draws, so only the drawings are kept
+    for key in ("fonts", "chars"):
+        data.pop(key, None)
+    if "assets" in data:
+        data["assets"] = [asset for asset in data["assets"] if "layers" in asset]
+    drawings = [asset.get("id") for asset in data.get("assets", [])]
+    waiting = [data]
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, list):
+            waiting += value
+        elif isinstance(value, dict):
+            waiting += value.values()
+            # a property's expression is code, run as the clip renders; the player runs one inside a list too
+            x = value.get("x")
+            if isinstance(x, str) or isinstance(x, list) and not all(isinstance(n, (int, float)) for n in x):
+                refuse("it has expressions. Export it with them baked into keyframes.")
+            if not all(objects(value.get(key, [])) for key in ("layers", "shapes", "it")):
+                refuse()
+            for layer in value.get("layers", []):
+                if layer.get("ty") not in MOTION_LAYERS:
+                    refuse("it has text, images or sound. Use drawn shapes only, with text turned into shapes.")
+                if not isinstance(layer.get("ks"), dict) or layer["ty"] == 0 and layer.get("refId") not in drawings:
+                    refuse()
+    return data
+
+
+def _check_motions(motions: object, pictures: object, files: dict[str, Path]) -> tuple[set[str], list[str]]:
+    """The names of the storyboard's moving pictures, which are a list, and any errors."""
+    if motions is None:
+        return set(), []
+    if not isinstance(motions, list) or not all(isinstance(name, str) for name in motions):
+        return set(), ["motions must be a list of names."]
+    errors = []
+    for name in motions:
+        if isinstance(pictures, dict) and name in pictures:
+            errors.append(f"{name!r} is a picture and a motion. Give the picture another name.")
+        elif name not in files:
+            errors.append(
+                f"There is no motion called {name!r}. There are: {', '.join(sorted(files))}. A talk's own Lottie files go "
+                "in its motions folder."
+            )
+        elif files[name].parent != MOTIONS and (MOTIONS / files[name].name).exists():
+            errors.append(f"The talk's motion {name!r} has the name of one of the studio's. Give it another name.")
+        elif not re.fullmatch(KEBAB, name):
+            errors.append(f"Motion name {name!r} must be kebab-case, such as oil-lamp.")
+        else:
+            try:
+                read_motion(files[name])
+            except StudioError as exc:
+                errors.append(str(exc))
+    return set(motions), errors
+
+
+def drawn_names(scene: dict) -> list[str]:
+    """The icons, pictures and moving pictures a scene names."""
+    art = scene.get("art")
+    names = [scene.get("hero"), *(art if isinstance(art, list) else [])]
+    for field in ("rows", "items", "lines"):
+        for entry in scene.get(field) or []:
+            if isinstance(entry, dict):
+                names += [entry.get("left_icon"), entry.get("icon")]
+    return [name for name in names if name is not None]
+
+
+def _check_icons(scene: dict, name: str, known: set[str] | None, drawn: set[str] = frozenset()) -> list[str]:
     if scene.get("icon") is not None:
         return [
             f"{name}: a scene no longer takes an icon (a lone badge read as a stray mark). Show the object as art with "
             "one of the storyboard's pictures, or leave it out."
         ]
-    wanted: list = []
     art = scene.get("art")
     if art is not None:
         if not isinstance(art, list) or not 1 <= len(art) <= 3:
             return [f"{name}: art must be a list of one to three picture or icon names."]
         if scene.get("type") == "speaker":
             return [f"{name}: a speaker scene takes no art."]
-    # art and hero may name one of the storyboard's generated pictures instead of an icon
-    wanted += [n for n in [scene.get("hero"), *(art or [])] if n not in pictures]
-    for field in ("rows", "items", "lines"):
-        for entry in scene.get(field) or []:
-            if isinstance(entry, dict):
-                wanted += [n for n in (entry.get("icon"), entry.get("left_icon")) if n not in pictures]
     errors = []
-    for icon in wanted:
-        if icon is None:
-            continue
-        if not isinstance(icon, str) or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", icon):
+    for icon in drawn_names(scene):
+        if not isinstance(icon, str) or not re.fullmatch(KEBAB, icon):
             errors.append(f"{name}: icon {icon!r} must be a kebab-case Phosphor name, such as hands-praying.")
-        elif known is not None and icon not in known:
+        elif known is not None and icon not in known and icon not in drawn:
             near = sorted(k for k in known if icon.split("-")[0] in k)[:6]
             hint = f" Close ones: {', '.join(near)}." if near else ""
             errors.append(f"{name}: there is no icon called {icon!r}.{hint}")
     return errors
 
 
-def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
-    """(errors, warnings) for a storyboard against its clip. A storyboard with errors can't be rendered."""
+def check_storyboard(board: object, clip: dict, motions: dict[str, Path] | None = None) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for a storyboard against its clip. A storyboard with errors can't be rendered. `motions` is
+    where the moving pictures it can name are (see motion_files)."""
     errors: list[str] = []
     warnings: list[str] = []
     scenes = board.get("scenes") if isinstance(board, dict) else None
@@ -751,7 +844,8 @@ def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
         errors.append(f"The storyboard needs a style: one of {', '.join(STYLES)}.")
     known = icon_names()
     pictures, picture_errors = _check_pictures(board.get("pictures"))
-    errors += picture_errors
+    moving, motion_errors = _check_motions(board.get("motions"), board.get("pictures"), motions or {})
+    errors += picture_errors + motion_errors
     used: set[str] = set()
     expected = 0.0
     previous = None
@@ -793,12 +887,8 @@ def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
         if kind == previous and kind != "speaker":
             warnings.append(f"{name} repeats the scene type before it.")
         expected, previous = end, kind
-        errors += _check_icons(scene, name, known, pictures)
-        named = [scene.get("hero"), *(scene.get("art") or [])]
-        for entry in scene.get("rows") or []:
-            if isinstance(entry, dict):
-                named += [entry.get("icon"), entry.get("left_icon")]
-        used.update(n for n in named if isinstance(n, str))
+        errors += _check_icons(scene, name, known, pictures | moving)
+        used.update(n for n in drawn_names(scene) if isinstance(n, str))
         for field, limit in spec["required"].items():
             value = scene.get(field)
             if not isinstance(value, str) or not value.strip():
@@ -847,10 +937,13 @@ def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
     for number, scene in enumerate(scenes, 1):
         rows = scene.get("rows") if isinstance(scene, dict) else None
         marks = [r.get(f) for r in rows or [] if isinstance(r, dict) for f in ("left_icon", "icon") if r.get(f)]
-        if marks and 0 < sum(m in pictures for m in marks) < len(marks):
-            warnings.append(f"Scene {number} mixes pictures and icons in one table; use one kind so the rows match.")
-    for unused in sorted(pictures - used):
-        warnings.append(f"The picture {unused!r} isn't used by any scene.")
+        kinds = {"pictures" if m in pictures else "motions" if m in moving else "icons" for m in marks}
+        if len(kinds) > 1:
+            mixed = " and ".join(sorted(kinds, reverse=True))
+            warnings.append(f"Scene {number} mixes {mixed} in one table; use one kind so the rows match.")
+    for kind, names in (("picture", pictures), ("motion", moving)):
+        for unused in sorted(names - used):
+            warnings.append(f"The {kind} {unused!r} isn't used by any scene.")
     if marked := sorted(n for n in pictures if picture_specs(board)[n].get("complex")):
         warnings.append(
             f"Marked complex, so made with the Pro model at about four times the price: {', '.join(marked)}. Keep it for "
@@ -879,7 +972,7 @@ def _check_pictures(pictures: object) -> tuple[set[str], list[str]]:
     errors, names = [], set()
     low, high = PICTURE_DESCRIPTION
     for key, value in pictures.items():
-        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", key):
+        if not re.fullmatch(KEBAB, key):
             errors.append(f"Picture name {key!r} must be kebab-case, such as gold-chain.")
             continue
         text = value
@@ -1248,13 +1341,14 @@ def load_board(folder: Path, number: int) -> tuple[Path, dict, dict, list[str]]:
     target = clip_folder(folder, number)
     clip = read_json(target / "clip.json")
     board = read_json(target / "storyboard.json")
-    errors, warnings = check_storyboard(board, clip)
+    errors, warnings = check_storyboard(board, clip, motion_files(folder))
     if errors:
         raise StudioError("The storyboard isn't ready:\n  " + "\n  ".join(errors))
     return target, clip, board, warnings
 
 
-def write_props(target: Path, clip: dict, board: dict) -> Path:
+def write_props(folder: Path, target: Path, clip: dict, board: dict) -> Path:
+    files = motion_files(folder)
     props = {
         "format": clip["format"],
         "fps": FPS,
@@ -1265,6 +1359,7 @@ def write_props(target: Path, clip: dict, board: dict) -> Path:
         "scenes": board["scenes"],
         "captions": read_json(target / "captions.json"),
         "pictures": sorted(board.get("pictures") or {}),
+        "motions": {name: read_motion(files[name]) for name in sorted(set(board.get("motions") or []))},
         "joins": clip.get("joins") or [],
     }
     missing = [n for n in props["pictures"] if not (target / "public" / "pictures" / f"{n}.png").exists()]
@@ -1411,7 +1506,7 @@ def cmd_preview(args) -> None:
     target, clip, board, warnings = load_board(folder, args.number)
     for warning in warnings:
         print(f"Warning: {warning}")
-    props = write_props(target, clip, board)
+    props = write_props(folder, target, clip, board)
     frames_dir = target / "preview"
     shutil.rmtree(frames_dir, ignore_errors=True)
     frames_dir.mkdir()
@@ -1590,12 +1685,9 @@ def picture_uses(board: dict, captions: list[dict]) -> dict[str, list[str]]:
     """For each picture: where it appears ("0:12 punch, on screen: ...") and what is said there."""
     uses: dict[str, list[str]] = {name: [] for name in board.get("pictures") or {}}
     for scene in board["scenes"]:
-        named = [scene.get("hero"), *(scene.get("art") or [])]
-        for row in scene.get("rows") or []:
-            named += [row.get("left_icon"), row.get("icon")]
         shown = scene.get("headline") or scene.get("text") or scene.get("title") or ""
         said = " ".join(c["text"] for c in captions if c["to"] > scene["from"] and c["from"] < scene["to"])
-        for name in dict.fromkeys(n for n in named if n in uses):
+        for name in dict.fromkeys(n for n in drawn_names(scene) if n in uses):
             line = f"{fmt(scene['from'])} {scene['type']}"
             if shown:
                 line += f", on screen: {shown}"
@@ -1813,7 +1905,7 @@ def cmd_render(args) -> None:
         target, clip, board, warnings = load_board(folder, number)
         for warning in warnings:
             print(f"Warning: {warning}")
-        props = write_props(target, clip, board)
+        props = write_props(folder, target, clip, board)
         title = board["post"]["youtube_title"]
         output = target / f"{safe_name(re.sub(r'#[^ #]+', '', title))}.mp4"  # no #Shorts in the file name
         remotion(

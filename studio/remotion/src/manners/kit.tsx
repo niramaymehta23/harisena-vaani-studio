@@ -2,11 +2,12 @@ import type { IconWeight } from "@phosphor-icons/react";
 import React from "react";
 import type { BeatProps, Moment } from "../drawing";
 
-// Draws a sticker's or badge's mark (a Phosphor icon) in one colour, so a look can print it its own way: twice in two
-// inks, over a wash, or modelled in clay.
+// Draws a sticker's or badge's mark in one colour, so a look can print it its own way: twice in two inks, over a wash, or
+// modelled in clay. Besides an icon's weights there are its "whole" shape, filled in, and the same "flat". A moving
+// picture has colours of its own, so only "flat" and the lines take the colour given.
 export type Mark = (
   colour: string,
-  weight: IconWeight,
+  weight: IconWeight | "whole" | "flat",
   size?: number,
 ) => React.ReactNode;
 
@@ -73,7 +74,7 @@ export const useFilterId = () => `f${React.useId().replace(/\W/g, "")}`;
 // CSS drop-shadows is drawn again for every shadow before it, so a long one takes minutes a frame.
 export const Outlined: React.FC<{
   edges: [colour: string, width: number][]; // from the inside out
-  cast: { y: number; blur: number; colour: string };
+  cast: { x?: number; y: number; blur: number; colour: string };
   children: React.ReactNode;
 }> = ({ edges, cast, children }) => {
   const id = useFilterId();
@@ -105,7 +106,7 @@ export const Outlined: React.FC<{
             in={`grown${rings.length - 1}`}
             stdDeviation={cast.blur}
           />
-          <feOffset dy={cast.y} result="cast" />
+          <feOffset dx={cast.x ?? 0} dy={cast.y} result="cast" />
           <feFlood floodColor={cast.colour} />
           <feComposite in2="cast" operator="in" result="shadow" />
           <feMerge>
@@ -124,10 +125,7 @@ export const Outlined: React.FC<{
 
 // A filter that turns a duotone icon into its whole silhouette, for colour laid under its lines: its faint inside is made
 // solid, and so is whatever its lines shut in on every side, such as the inside of two praying hands.
-export const Silhouette: React.FC<{ id: string; size: number }> = ({
-  id,
-  size,
-}) => {
+const Silhouette: React.FC<{ id: string; size: number }> = ({ id, size }) => {
   const near = size * 0.14;
   const far = size * 0.3;
   return (
@@ -160,6 +158,29 @@ export const Silhouette: React.FC<{ id: string; size: number }> = ({
         <feMergeNode in="solid" />
       </feMerge>
     </filter>
+  );
+};
+
+// The whole silhouette of the duotone icon it holds.
+export const Whole: React.FC<{ size: number; children: React.ReactNode }> = ({
+  size,
+  children,
+}) => {
+  const id = useFilterId();
+  return (
+    <div
+      style={{
+        width: size,
+        height: size,
+        lineHeight: 0,
+        filter: `url(#${id})`,
+      }}
+    >
+      <svg width={0} height={0} style={{ position: "absolute" }}>
+        <Silhouette id={id} size={size} />
+      </svg>
+      {children}
+    </div>
   );
 };
 

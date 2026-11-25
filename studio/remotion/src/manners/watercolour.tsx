@@ -10,7 +10,7 @@ import {
   usePassage,
 } from "../drawing";
 import { LOOKS } from "../looks";
-import { type Manner, type Mark, Silhouette, svgUrl, useFilterId } from "./kit";
+import { type Manner, type Mark, svgUrl, useFilterId } from "./kit";
 
 // Watercolour on cold-press paper: a sky wash, a sun bloom and a meadow painted wet, with loose ink drawn over them.
 // Every wash has the darker rim and the grain that pigment leaves as it dries. The washes are painted once and then
@@ -631,7 +631,6 @@ const Painted: React.FC<{
       style={{ position: "relative", width: size, height: size, lineHeight: 0 }}
     >
       <svg width={0} height={0} style={{ position: "absolute" }}>
-        <Silhouette id={`${id}-whole`} size={size} />
         <Dried
           id={id}
           wander={size * 0.075}
@@ -646,11 +645,11 @@ const Painted: React.FC<{
         style={{
           position: "absolute",
           inset: 0,
-          filter: `url(#${id}-whole) url(#${id})`,
+          filter: `url(#${id})`,
           translate: `${size * 0.022}px ${size * 0.02}px`,
         }}
       >
-        {mark(colour, "duotone")}
+        {mark(colour, "whole")}
       </div>
       <div style={{ position: "absolute", inset: 0 }}>
         {mark(look.ink, size > 110 ? "thin" : "light")}

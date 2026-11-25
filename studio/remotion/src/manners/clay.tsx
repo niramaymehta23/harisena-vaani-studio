@@ -15,7 +15,7 @@ import {
   usePassage,
 } from "../drawing";
 import { LOOKS } from "../looks";
-import { type Manner, type Mark, Silhouette, useFilterId } from "./kit";
+import { type Manner, type Mark, useFilterId } from "./kit";
 
 // Modelled in clay and lit from the upper left: puffy clouds, a butter sun and round hills, which move on twos, as clay
 // is shot a frame at a time.
@@ -571,12 +571,13 @@ const Modelled: React.FC<{ size: number; colour: string; mark: Mark }> = ({
       style={{ position: "relative", width: size, height: size, lineHeight: 0 }}
     >
       <svg width={0} height={0} style={{ position: "absolute" }}>
-        <Silhouette id={`${id}-whole`} size={size} />
         <filter id={`${id}-base`} x="-25%" y="-25%" width="150%" height="150%">
           {round(size * 0.03, 0.16, "r")}
         </filter>
         <filter id={`${id}-soft`} x="-25%" y="-25%" width="150%" height="150%">
           {round(size * 0.012, 0.42, "r")}
+          {/* the blur rounds the corners; the colours inside stay as they were */}
+          <feComposite in="SourceGraphic" in2="r" operator="atop" />
         </filter>
         <Clay
           id={`${id}-under`}
@@ -595,10 +596,10 @@ const Modelled: React.FC<{ size: number; colour: string; mark: Mark }> = ({
         style={{
           position: "absolute",
           inset: 0,
-          filter: `url(#${id}-whole) url(#${id}-base) url(#${id}-under)`,
+          filter: `url(#${id}-base) url(#${id}-under)`,
         }}
       >
-        {mark(`color-mix(in srgb, ${paint} 26%, ${CREAM})`, "duotone")}
+        {mark(`color-mix(in srgb, ${paint} 26%, ${CREAM})`, "flat")}
       </div>
       <div
         style={{

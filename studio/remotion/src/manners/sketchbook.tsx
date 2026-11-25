@@ -7,7 +7,7 @@ import {
 } from "remotion";
 import { type BeatProps, clamp, type Moment, OUT, rand } from "../drawing";
 import { LOOKS } from "../looks";
-import { type Manner, type Mark, Silhouette, svgUrl, useFilterId } from "./kit";
+import { type Manner, type Mark, svgUrl } from "./kit";
 
 // A page of a spiral sketchbook: ruled paper, a red margin, and pencil doodles that draw themselves on each idea. Lines
 // shiver a little, as in animation drawn by hand, and colour is laid in with strokes of coloured pencil.
@@ -582,7 +582,6 @@ const Drawing: React.FC<{ size: number; colour: string; mark: Mark }> = ({
   colour,
   mark,
 }) => {
-  const id = useFilterId();
   const frame = useCurrentFrame();
   const paint = colour === RED ? CORAL : colour === BLUE ? SKY : "#ffd95a";
   const lay = (style: React.CSSProperties): React.CSSProperties => ({
@@ -595,10 +594,7 @@ const Drawing: React.FC<{ size: number; colour: string; mark: Mark }> = ({
     <div
       style={{ position: "relative", width: size, height: size, lineHeight: 0 }}
     >
-      <svg width={0} height={0} style={{ position: "absolute" }}>
-        <Silhouette id={id} size={size} />
-      </svg>
-      <div style={lay({ filter: `url(#${id})` })}>{mark(PAPER, "duotone")}</div>
+      <div style={lay({})}>{mark(PAPER, "flat")}</div>
       <div
         style={lay({
           filter: rough(frame, true),
@@ -610,7 +606,7 @@ const Drawing: React.FC<{ size: number; colour: string; mark: Mark }> = ({
             mask: `repeating-linear-gradient(-48deg, #000 0 ${stroke}px, rgba(0,0,0,0.28) ${stroke}px ${stroke * 1.5}px)`,
           }}
         >
-          <div style={{ filter: `url(#${id})` }}>{mark(paint, "duotone")}</div>
+          {mark(paint, "whole")}
         </div>
       </div>
       <div style={lay({ filter: rough(frame, true) })}>

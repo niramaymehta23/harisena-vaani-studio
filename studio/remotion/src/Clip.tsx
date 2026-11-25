@@ -20,6 +20,7 @@ import {
   frameGeometry,
   LookContext,
   MomentContext,
+  MotionsContext,
   PicturesContext,
   QuietContext,
   SplitContext,
@@ -520,7 +521,9 @@ export const Clip: React.FC<ClipProps> = (props) => {
   return (
     <LookContext.Provider value={look}>
       <PicturesContext.Provider value={props.pictures ?? []}>
-        <ClipBody key={look.name} {...props} />
+        <MotionsContext.Provider value={props.motions ?? {}}>
+          <ClipBody key={look.name} {...props} />
+        </MotionsContext.Provider>
       </PicturesContext.Provider>
     </LookContext.Provider>
   );

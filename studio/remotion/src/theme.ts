@@ -1,3 +1,4 @@
+import type { LottieAnimationData } from "@remotion/lottie";
 import { createContext, useContext } from "react";
 import { useVideoConfig } from "remotion";
 import type { Moment } from "./drawing";
@@ -21,6 +22,10 @@ export const MomentContext = createContext<Moment>({
 });
 // Names of the clip's generated illustrations; a sticker with one of these names draws the picture, not an icon.
 export const PicturesContext = createContext<string[]>([]);
+// The clip's moving pictures (Lottie files) by name; a sticker with one of these names plays it.
+export const MotionsContext = createContext<
+  Record<string, LottieAnimationData>
+>({});
 
 export type Rect = { x: number; y: number; w: number; h: number };
 
