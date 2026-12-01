@@ -62,6 +62,11 @@ MIN_SCENE_SECONDS = 2.0
 # Pacing, as warnings: a graphic alone on screen goes stale fast, one beside the speaker lasts a little longer, the hook
 # must land at once, and a long stretch of the speaker alone wants a graphic to lift it.
 HOLD_SECONDS = {"full": 8.0, "split": 15.0, "hook": 4.5, "speaker": 15.0, "picture": 12.0}
+# Layout holds, as warnings: how long one of the three pictures (the speaker full screen, a split, a full graphic) stays
+# before the next, however many scenes it spans. Clips that changed layout every two seconds felt jumpy. The opening
+# hook, a full graphic covering a join and the end card are exempt.
+MIN_LAYOUT_SECONDS = {"short": 4.0, "long": 5.0}
+MAX_LAYOUT_CHANGES_A_MINUTE = 8  # aim for about six
 # the art directions in remotion/src/looks.ts, all light
 STYLES = ("paper", "engraving", "editorial", "pixel", "folk", "watercolour", "riso", "sketchbook", "clay")
 LAYOUTS = ("full", "split")
@@ -950,7 +955,64 @@ def check_storyboard(board: object, clip: dict, motions: dict[str, Path] | None 
             "pictures the cheap model can't draw."
         )
     errors += _check_post(board.get("post"), clip)
+
+    def well_formed(scene: object) -> bool:
+        if not isinstance(scene, dict) or scene.get("type") not in SCENES:
+            return False
+        return all(isinstance(scene.get(field), (int, float)) for field in ("from", "to"))
+
+    if all(well_formed(scene) for scene in scenes):
+        warnings += layout_warnings(scenes, clip)
     return errors, warnings
+
+
+LAYOUT_NAMES = {"speaker": "the speaker full screen", "split": "the split", "full": "a full-screen graphic"}
+
+
+def layout_warnings(scenes: list[dict], clip: dict) -> list[str]:
+    """Warnings for layouts that change too soon or too often. Scenes in a row with the same layout are one hold: the
+    video stays where it is and only the graphic changes, so that reads as calm, not as a jump."""
+    holds: list[dict] = []
+    for number, scene in enumerate(scenes, 1):
+        layout = "speaker" if scene["type"] == "speaker" else scene.get("layout", "full")
+        if holds and holds[-1]["layout"] == layout:
+            holds[-1]["to"] = scene["to"]
+        else:
+            holds.append(
+                {"layout": layout, "from": scene["from"], "to": scene["to"], "number": number, "kind": scene["type"]}
+            )
+        holds[-1]["last"] = scene["type"]
+    floor = MIN_LAYOUT_SECONDS.get(clip.get("format"), MIN_LAYOUT_SECONDS["short"])
+    joins = clip.get("joins", [])
+    warnings = []
+    for index, hold in enumerate(holds):
+        length = hold["to"] - hold["from"]
+        exempt = (
+            (index == 0 and hold["kind"] == "hook")
+            or (hold["layout"] == "full" and any(hold["from"] <= join <= hold["to"] for join in joins))
+            or (index == len(holds) - 1 and hold["last"] == "end")
+        )
+        if length >= floor or exempt:
+            continue
+        flip = 0 < index < len(holds) - 1 and holds[index - 1]["layout"] == holds[index + 1]["layout"]
+        advice = (
+            f"It cuts away from {LAYOUT_NAMES[holds[index - 1]['layout']]} and straight back, which reads as a jump."
+            if flip
+            else "Join it to the layout beside it."
+        )
+        warnings.append(
+            f"Scene {hold['number']}: {LAYOUT_NAMES[hold['layout']]} holds only {length:.1f}s before the layout "
+            f"changes; hold each layout at least {floor:g}s. {advice} Keep the layout across the beat, such as staying "
+            "in split and changing only the graphic for a punchline."
+        )
+    minutes = clip["duration"] / 60
+    changes = len(holds) - 1
+    if minutes >= 0.5 and changes / minutes > MAX_LAYOUT_CHANGES_A_MINUTE:
+        warnings.append(
+            f"The layout changes {changes} times in {clip['duration']:.0f}s, {changes / minutes:.1f} a minute; aim for "
+            f"about six and no more than {MAX_LAYOUT_CHANGES_A_MINUTE}. Plan fewer, longer holds."
+        )
+    return warnings
 
 
 def picture_specs(board: dict) -> dict[str, dict]:

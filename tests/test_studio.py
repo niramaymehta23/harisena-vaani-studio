@@ -452,6 +452,58 @@ class TestStoryboards(unittest.TestCase):
         self.assertTrue(any("Scene 2 (punch)" in w and "under 8s" in w for w in warnings))
         self.assertTrue(any("Scene 3 (speaker)" in w and "under 15s" in w for w in warnings))
 
+    def layout_warnings(self, *scenes, clip=None):
+        warnings = studio.check_storyboard(self.board(*scenes), clip or clip_info())[1]
+        return [w for w in warnings if "holds only" in w or "a minute" in w]
+
+    def test_a_short_cut_to_the_speaker_before_a_punchline_is_warned_about(self):
+        split = {"type": "quote", "layout": "split", "text": "Worry eats the mind."}
+        scenes = [
+            self.hook(0, 4),
+            {**split, "from": 4, "to": 20},
+            self.speaker(20, 22),
+            {"type": "punch", "from": 22, "to": 40, "text": "Worry."},
+            self.speaker(40, 60),
+        ]
+        warnings = self.layout_warnings(*scenes)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Scene 3: the speaker full screen holds only 2.0s", warnings[0])
+
+    def test_a_flip_away_and_straight_back_is_called_a_jump(self):
+        scenes = [self.hook(0, 4), self.speaker(4, 20), {"type": "punch", "from": 20, "to": 23, "text": "Worry."}]
+        scenes.append(self.speaker(23, 60))
+        (warning,) = self.layout_warnings(*scenes)
+        self.assertIn("straight back", warning)
+
+    def test_scenes_in_one_layout_are_one_hold(self):
+        split = {"type": "punch", "layout": "split", "text": "Worry."}
+        scenes = [self.hook(0, 4), {**split, "from": 4, "to": 6.5}, {**split, "from": 6.5, "to": 9}]
+        scenes.append(self.speaker(9, 60))
+        self.assertEqual(self.layout_warnings(*scenes), [])
+
+    def test_the_hook_a_join_cover_and_the_end_card_may_be_short(self):
+        scenes = [
+            self.hook(0, 3),
+            self.speaker(3, 30),
+            {"type": "punch", "from": 30, "to": 32.5, "text": "Worry."},
+            self.speaker(32.5, 57),
+            {"type": "end", "from": 57, "to": 60, "text": "Satsang"},
+        ]
+        self.assertEqual(self.layout_warnings(*scenes, clip=clip_info(joins=[31.0])), [])
+        self.assertEqual(len(self.layout_warnings(*scenes)), 1)
+
+    def test_long_clips_hold_longer(self):
+        scenes = [self.hook(0, 4), self.speaker(4, 8.5), {"type": "punch", "from": 8.5, "to": 60, "text": "Worry."}]
+        self.assertEqual(self.layout_warnings(*scenes), [])
+        self.assertEqual(len(self.layout_warnings(*scenes, clip=clip_info(format="long"))), 1)
+
+    def test_too_many_layout_changes_a_minute(self):
+        scenes, begin = [self.hook(0, 4)], 4
+        while begin < 60:
+            scenes.append(self.speaker(begin, begin + 4) if len(scenes) % 2 else {**self.hook(begin, begin + 4)})
+            begin += 4
+        self.assertTrue(any("a minute" in w for w in self.layout_warnings(*scenes)))
+
     def test_icons_are_checked_by_name(self):
         known = {"heart", "hands-praying", "cube-3-d"}
         with mock.patch.object(studio, "icon_names", return_value=known):

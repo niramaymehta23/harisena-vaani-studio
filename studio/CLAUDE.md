@@ -60,11 +60,49 @@ minutes per clip, so never make videos they didn't pick. When they answer, carry
 
 ## 4. Storyboard each chosen clip
 
-Run `prepare <talk> <numbers>`. Then for each clip read its `clip.json` and `captions.json`, and plan before writing:
+Run `prepare <talk> <numbers>`. Planning is the most important step of the whole studio: the look of every clip
+follows from it. Plan in two layers, and write nothing for a scene until both are done.
+
+**First, plan the chosen clips together.** Write `plan.md` in the talk's folder: each chosen clip's look, and the
+pictures and motions it needs, by name and description. Clips that tell the same story or show the same things share
+a look and the very same pictures: a Short and a long clip of one passage use the same images, named and worded
+alike, so they are made once. Clips about different things get different looks. Make the pictures for clips that share
+a look in one `pictures` run, so no picture is made twice.
+
+**Then plan each clip.** For each clip read its `clip.json` and `captions.json`, and **plan the whole video before
+writing a single scene**. Once the talk's plan has fixed the looks and the picture names, the clips can be planned and
+storyboarded side by side, one helper each. Every time, for every clip: the user asked for this after clips that jumped
+between layouts every two seconds, because each scene had been chosen on its own.
 
 1. What is the one idea? What should the viewer remember?
-2. Break it into beats: hook, build, turn, payoff. Use caption times to see when each beat is spoken.
-3. Choose a scene for each beat, so the picture changes when the idea changes.
+2. Break it into beats, with their caption times, and name what kind of moment each is: the hook, a story beat,
+   something he describes that can be pictured, an analogy, a list, a punchline, a point he repeats or leans on, a
+   restatement, a moment his delivery or a pause carries, and each join.
+3. Decide the flow from that map: when he is on screen alone, when it is split, when a graphic fills the frame, and
+   where the punchy text lands. Group neighbouring beats under one layout, and change layout only when the kind of
+   moment changes. Then choose the scenes inside each layout.
+
+Write the clip's plan as `plan.md` in its folder: one line per beat, with its times, its kind, its layout and what is on
+screen. Then write the storyboard from it.
+
+**Layout flow.** Judge every plan as a person watching the video would: someone following what he is saying, who
+should feel each change of picture as the talk moving on, never as the edit fidgeting. The rules below are what that
+viewer has noticed so far, not the whole of it: where a plan keeps every rule but would still feel restless,
+confusing or flat to watch, change it. Play the plan through in your head, beat by beat, with his words.
+
+- **Split is the resting layout.** It gives both: his presence and the graphic. Most of a clip lives there, with the
+  graphic below changing from beat to beat while his video stays where it is. Consecutive split scenes read as one calm
+  hold, not as cuts.
+- **The speaker full screen** is for a real stretch where his delivery carries it and nothing needs reading, not a
+  one- or two-second cut between graphics.
+- **A full graphic** is for the hook, a join cover, a story set or picture he describes, and a punch that needs the
+  whole frame.
+- **Hold each layout at least 4s in a Short and 5s in a long clip**, about six layout changes a minute, and never cut
+  away and straight back in under that. The opening hook, a graphic covering a join and the end card are exempt. The
+  check warns about every hold that breaks this.
+- **Run into a punchline, don't cut before it.** A punchline brings its text up, so don't drop to him full screen for a
+  second or two just before it and then cut away again. Stay in split and change the graphic to the punchline, or let
+  the speaker stretch run long enough and then cut to it.
 
 Write `storyboard.json` in the clip's folder. Scene times are in seconds from the start of the clip, and scenes run back
 to back from 0 to exactly the clip's `duration`.
@@ -79,7 +117,7 @@ to back from 0 to exactly the clip's `duration`.
     {"left": "Body", "right": "Doctor", "left_icon": "person-simple", "icon": "stethoscope", "at": 8.5},
     {"left": "Mind", "right": "Psychiatrist", "left_icon": "brain", "icon": "chats-circle", "at": 11.1},
     {"left": "Soul", "right": "A true saint", "left_icon": "heart", "icon": "hands-praying", "at": 15.2}]},
-  {"type": "punch", "from": 19, "to": 21.5, "text": "Ego. Jealousy. Worry."},
+  {"type": "punch", "layout": "split", "from": 19, "to": 21.5, "text": "Ego. Jealousy. Worry."},
   {"type": "speaker", "from": 21.5, "to": 27},
   {"type": "end", "from": 27, "to": 31.4, "text": "Find your doctor", "sub": "Follow for more"}
 ],
@@ -145,8 +183,9 @@ line work, engraved pictures), so lean on it.
 
 **Layouts.** There are three pictures, and a good clip moves between all of them: the `speaker` scene shows him full
 screen with the captions over the video; any graphic scene with `"layout": "split"` puts his video in the top part of
-the frame (the left half of a long clip) and the graphic below it; any other graphic fills the frame. Use split when
-his face carries the moment and a graphic still adds something, such as a compare built up while he explains it.
+the frame (the left half of a long clip) and the graphic below it; any other graphic fills the frame. Split is the one
+the user likes best and the clip's resting layout: use it whenever his face carries the moment and a graphic still adds
+something, such as a compare built up while he explains it.
 
 **Pictures: don't wait to be asked.** Whenever a line names something easy to picture (a clock, money, a chart going
 up, a mango, a gold chain, a well of water, a TV, a phone, a crown, the sun), put it on screen as `art`: one to three
@@ -252,7 +291,8 @@ reads as a stray mark, so show the object as `art` instead, or nothing. Never an
 lit word would drift off the speech.
 
 **Pacing.** Keep the hook under 4.5s, a full graphic under 8s, a split under 15s and the speaker alone under 15s; the
-check warns past these. Change the picture whenever the idea changes. Captions are added by the video itself, in one
+check warns past these. Change the picture whenever the idea changes, but within a layout where you can (see Layout
+flow above): a new graphic in the same split is a change of idea, a new layout is a change of kind of moment. Captions are added by the video itself, in one
 place low in the frame, so leave that area to them.
 
 **His emphasis is a big moment.** When he repeats a point (`prepare` lists the phrases he says more than once, with
