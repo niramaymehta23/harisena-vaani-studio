@@ -357,7 +357,9 @@ this for every frame:
 - **Spacing.** Even gaps between items and even margins around the content; nothing crammed against an edge, the video
   or the captions; no lopsided empty area.
 - **Sizing and hierarchy.** One clear main element; text big enough to read on a phone; words wrapping evenly (no
-  single orphan word, no column three lines deep beside one line); pictures in proportion to the text.
+  single orphan word, no column three lines deep beside one line, no clause's first word left at a line's end:
+  "on Swamiji's life, we | need to march ahead!"); pictures in proportion to the text. A non-breaking space in the
+  storyboard keeps two words on one line where the setting still splits a phrase ("He arranged her | whole welcome").
 - **Visibility.** Every word stands clearly off what is behind it; no backdrop shape, ring or glow shares the text's
   colour; captions readable over the video and over pictures.
 - **Composition.** A lone text block is centred, across and in the open area it has, unless something stands
