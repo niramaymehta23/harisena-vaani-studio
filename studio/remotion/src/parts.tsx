@@ -282,8 +282,9 @@ const breakLines = (
       else if (LEADING.has(clean(last)) && to - from > 1) p += 0.3;
       if (hot[to - 1] && hot[to]) p += 1; // an emphasised phrase split: as bad as a word alone
       if (sentences > 1 && !SENTENCE_END.test(last)) p += 0.08;
-      // a new sentence's first word left at the end of a line ("this maths. Could")
+      // a new sentence's or clause's first word left at the end of a line ("this maths. Could", "Swamiji's life, we")
       if (to - from > 1 && SENTENCE_END.test(words[to - 2])) p += 0.6;
+      else if (to - from > 1 && /,[”"’')]*$/.test(words[to - 2])) p += 0.6;
     }
     for (let k = from; k < to - 1; k++) {
       if (SENTENCE_END.test(words[k]))
