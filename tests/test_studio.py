@@ -1,6 +1,7 @@
 """The studio's checks: subtitles to sentences, clip limits and storyboards. No ffmpeg or Remotion needed."""
 
 import importlib.util
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -669,6 +670,125 @@ class TestStoryboards(unittest.TestCase):
             self.skipTest("Remotion's packages aren't installed")
         self.assertIn("hands-praying", names)
         self.assertIn("first-aid-kit", names)
+
+
+class TestHoldsBySpeech(unittest.TestCase):
+    """He speaks slowly and pauses long: scene timing is judged by when he actually talks, from the clip's sound."""
+
+    def check(self, *scenes, pauses, clip=None):
+        board = {"style": "paper", "scenes": list(scenes), "post": good_post()}
+        return studio.check_storyboard(board, clip or clip_info(), pauses=pauses)[1]
+
+    def hook(self, begin, end):
+        return {"type": "hook", "from": begin, "to": end, "headline": "Who cures the soul?"}
+
+    def speaker(self, begin, end):
+        return {"type": "speaker", "from": begin, "to": end}
+
+    def split(self, begin, end):
+        return {"type": "punch", "layout": "split", "from": begin, "to": end, "text": "Worry eats the mind."}
+
+    def story(self, begin, end, *ats, **extra):
+        lines = [{"text": f"Beat {n}", "at": at} for n, at in enumerate(ats, 1)]
+        return {"type": "story", "from": begin, "to": end, "lines": lines, **extra}
+
+    def test_long_pauses_join_blips_and_drop_short_ones(self):
+        raw = [(-0.4, 0.3), (2.0, 2.5), (2.55, 3.4), (10.0, 10.4), (59.2, 61.0)]
+        self.assertEqual(studio.long_pauses(raw, 60.0), [(2.0, 3.4)])
+
+    def test_a_clip_without_its_sound_has_no_pauses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertIsNone(studio.clip_pauses(Path(folder), 60.0))
+
+    def test_pacing_counts_the_time_he_talks(self):
+        long_card = {"type": "punch", "from": 4, "to": 14, "text": "Worry."}
+        warnings = self.check(self.hook(0, 4), long_card, self.speaker(14, 60), pauses=[(6.0, 10.0)])
+        self.assertFalse(any("Scene 2 (punch) stays up for" in w for w in warnings))
+        longer = {**long_card, "to": 16}
+        warnings = self.check(self.hook(0, 4), longer, self.speaker(16, 60), pauses=[(6.0, 8.0)])
+        self.assertTrue(any("stays up for 12s, 10s of it while he speaks; keep it under 8s" in w for w in warnings))
+
+    def test_the_opening_hook_keeps_the_clock(self):
+        warnings = self.check(self.hook(0, 6), self.speaker(6, 60), pauses=[(1.0, 4.0)])
+        self.assertTrue(any("Scene 1 (hook) stays up for 6s; keep it under 4.5s" in w for w in warnings))
+
+    def test_a_shot_that_is_almost_all_pause_is_warned_about(self):
+        scenes = [self.hook(0, 4), self.split(4, 20), self.speaker(20, 26), self.split(26, 60)]
+        warnings = [w for w in self.check(*scenes, pauses=[(20.5, 25.5)]) if "speaks for only" in w]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Scene 3: the speaker full screen is up 6.0s but he speaks for only 1.0s of it", warnings[0])
+        self.assertEqual([w for w in self.check(*scenes, pauses=[(21.0, 23.0)]) if "speaks for only" in w], [])
+
+    def test_the_hook_a_join_cover_and_the_end_card_may_hold_a_pause(self):
+        end = {"type": "end", "from": 54, "to": 60, "text": "Satsang"}
+        scenes = [self.hook(0, 6), self.speaker(6, 20), self.story(20, 26, 20.2), self.speaker(26, 54), end]
+        pauses = [(0.5, 5.5), (20.5, 25.5), (54.5, 59.5)]
+        warnings = self.check(*scenes, pauses=pauses, clip=clip_info(joins=[23.0]))
+        self.assertEqual([w for w in warnings if "speaks for only" in w or "pause (" in w], [])
+        warnings = self.check(*scenes, pauses=pauses)
+        self.assertEqual(len([w for w in warnings if "Scene 3" in w and "speaks for only" in w]), 1)
+
+    def test_a_full_graphic_held_through_a_long_pause_is_warned_about(self):
+        scenes = [self.hook(0, 4), self.speaker(4, 20), self.story(20, 30, 20.5, 22.0), self.speaker(30, 60)]
+        (warning,) = [w for w in self.check(*scenes, pauses=[(24.0, 27.9)]) if "pause (" in w]
+        self.assertIn("Scene 3 (story) stays up through a 3.9s pause (24.0-27.9s) with nothing new on screen", warning)
+        scenes[2] = self.story(20, 30, 20.5, 25.0)
+        self.assertEqual([w for w in self.check(*scenes, pauses=[(24.0, 27.9)]) if "pause (" in w], [])
+        scenes[2] = self.story(20, 30, 20.5, 22.0, layout="split")
+        self.assertEqual([w for w in self.check(*scenes, pauses=[(24.0, 27.9)]) if "pause (" in w], [])
+        scenes[2] = self.story(20, 30, 20.5, 22.0)
+        warnings = self.check(*scenes, pauses=[(24.0, 27.9)], clip=clip_info(joins=[21.0]))
+        self.assertEqual([w for w in warnings if "pause (" in w], [])
+
+    def test_without_the_sound_the_pacing_text_is_as_before(self):
+        card = {"type": "punch", "from": 10, "to": 20, "text": "Worry."}
+        warnings = self.check(self.hook(0, 4), self.speaker(4, 10), card, self.speaker(20, 60), pauses=None)
+        self.assertIn("Scene 3 (punch) stays up for 10s; keep it under 8s. Split it, or cut to the speaker.", warnings)
+        self.assertFalse(any("speaks for only" in w or "pause (" in w for w in warnings))
+
+    def test_a_pause_that_only_grazes_a_scene_does_not_repeat_the_number(self):
+        card = {"type": "punch", "from": 10, "to": 20.3, "text": "Worry."}
+        warnings = self.check(self.hook(0, 4), self.speaker(4, 10), card, self.speaker(20.3, 60), pauses=[(20.1, 22.0)])
+        self.assertTrue(any("Scene 3 (punch) stays up for 10s; keep it under 8s" in w for w in warnings))
+
+    def test_a_line_coming_as_he_speaks_again_does_not_hide_the_still_pause(self):
+        scenes = [self.hook(0, 4), self.speaker(4, 20), self.story(20, 30, 20.5, 27.75), self.speaker(30, 60)]
+        found = [w for w in self.check(*scenes, pauses=[(24.0, 27.9)]) if "Scene 3 (story) stays up through" in w]
+        self.assertEqual(len(found), 1)
+        self.assertIn("nothing new on screen for 3.8s", found[0])
+
+    def test_only_the_hook_itself_may_hold_a_pause_still(self):
+        card = {"type": "punch", "from": 4, "to": 14, "text": "Worry."}
+        warnings = self.check(self.hook(0, 4), card, self.speaker(14, 60), pauses=[(6.0, 10.0)])
+        self.assertTrue(any("Scene 2 (punch) stays up through a 4.0s pause" in w for w in warnings))
+
+    def test_a_misspelt_layout_is_an_error_not_a_crash(self):
+        bad = {**self.split(20, 26), "layout": "Split"}
+        board = {"style": "paper", "scenes": [self.hook(0, 4), self.split(4, 20), bad, self.split(26, 60)]}
+        errors = studio.check_storyboard({**board, "post": good_post()}, clip_info(), pauses=[(20.5, 25.5)])[0]
+        self.assertTrue(any("layout must be one of" in e for e in errors))
+
+    def test_the_clip_sound_gives_its_long_pauses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "public").mkdir()
+            (Path(folder) / "public" / "audio.m4a").write_bytes(b"")
+            with mock.patch.object(studio, "speech_pauses", return_value=[(2.0, 2.5), (2.55, 3.4)]):
+                self.assertEqual(studio.clip_pauses(Path(folder), 60.0), [(2.0, 3.4)])
+            with mock.patch.object(studio, "speech_pauses", side_effect=studio.StudioError("Could not read")):
+                self.assertIsNone(studio.clip_pauses(Path(folder), 60.0))
+            with mock.patch.object(studio, "speech_pauses", side_effect=FileNotFoundError("ffprobe")):
+                self.assertIsNone(studio.clip_pauses(Path(folder), 60.0))
+
+    def test_load_board_judges_by_the_clip_sound(self):
+        scenes = [self.hook(0, 4), self.split(4, 20), self.speaker(20, 26), self.split(26, 60)]
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "clips" / "01-test"
+            target.mkdir(parents=True)
+            studio.write_json(target / "clip.json", clip_info())
+            studio.write_json(target / "storyboard.json", {"style": "paper", "scenes": scenes, "post": good_post()})
+            with mock.patch.object(studio, "clip_pauses", return_value=[(20.5, 25.5)]):
+                warnings = studio.load_board(Path(folder), 1)[3]
+        self.assertTrue(any("Scene 3" in w and "speaks for only 1.0s" in w for w in warnings))
 
 
 if __name__ == "__main__":

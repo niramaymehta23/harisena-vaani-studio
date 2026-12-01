@@ -104,6 +104,11 @@ confusing or flat to watch, change it. Play the plan through in your head, beat 
 - **Run into a punchline, don't cut before it.** A punchline brings its text up, so don't drop to him full screen for a
   second or two just before it and then cut away again. Stay in split and change the graphic to the punchline, or let
   the speaker stretch run long enough and then cut to it.
+- **Count by his speech, not the clock.** He speaks slowly and pauses long: a shot six seconds long can be five seconds
+  of pause, with his next words only starting as it ends. Plan each scene against when he actually talks
+  (`words.json`, and the pauses `storyboard` measures from the clip's own sound). His pause belongs on his face, so
+  don't hold a full graphic still through it: put the graphic in split, or show him. A layout he barely speaks in is a
+  short cut, however long it is. The check counts the pacing limits by the time he talks and warns about both.
 
 Write `storyboard.json` in the clip's folder. Scene times are in seconds from the start of the clip, and scenes run back
 to back from 0 to exactly the clip's `duration`.
@@ -291,8 +296,8 @@ reads as a stray mark, so show the object as `art` instead, or nothing. Never an
 **Captions** show the subtitle's words plainly, with no word-by-word highlight: the SRT only times whole chunks, so a
 lit word would drift off the speech.
 
-**Pacing.** Keep the hook under 4.5s, a full graphic under 8s, a split under 15s and the speaker alone under 15s; the
-check warns past these. Change the picture whenever the idea changes, but within a layout where you can (see Layout
+**Pacing.** Keep the hook under 4.5s, a full graphic under 8s, a split under 15s and the speaker alone under 15s,
+counting the time he talks (his pauses of a second or more don't count, except in the hook); the check warns past these. Change the picture whenever the idea changes, but within a layout where you can (see Layout
 flow above): a new graphic in the same split is a change of idea, a new layout is a change of kind of moment. Captions are added by the video itself, in one
 place low in the frame, so leave that area to them.
 

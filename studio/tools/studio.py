@@ -67,6 +67,13 @@ HOLD_SECONDS = {"full": 8.0, "split": 15.0, "hook": 4.5, "speaker": 15.0, "pictu
 # hook, a full graphic covering a join and the end card are exempt.
 MIN_LAYOUT_SECONDS = {"short": 4.0, "long": 5.0}
 MAX_LAYOUT_CHANGES_A_MINUTE = 8  # aim for about six
+# He speaks slowly and pauses long, so scene timing is judged by when he actually talks, from the clip's own sound: a
+# shot six seconds long can be five seconds of pause with his next words only starting as it ends. A silence this long
+# is him pausing, not the rhythm of his words; a blip shorter than PAUSE_BLIP_SECONDS (a cough, a creak) doesn't end it.
+TALK_PAUSE_SECONDS = 1.0
+PAUSE_BLIP_SECONDS = 0.15
+SILENT_HOLD_SHARE = 0.5  # a hold he talks in for under this share of the hold floor is, by his speech, a short cut
+STILL_PAUSE_SECONDS = 3.0  # a full graphic held through a pause this long hides the pause his face would carry
 # the art directions in remotion/src/looks.ts, all light
 STYLES = ("paper", "engraving", "editorial", "pixel", "folk", "watercolour", "riso", "sketchbook", "clay")
 LAYOUTS = ("full", "split")
@@ -633,6 +640,38 @@ def media_info(path: Path) -> dict:
     return json.loads(data.stdout)
 
 
+def long_pauses(pauses: list[tuple[float, float]], duration: float) -> list[tuple[float, float]]:
+    """His pauses of TALK_PAUSE_SECONDS or more within a clip of `duration` seconds, in clip time. Two pauses split
+    only by a blip are one pause."""
+    joined: list[tuple[float, float]] = []
+    for low, high in sorted(pauses):
+        low, high = max(0.0, low), min(duration, high)
+        if high <= low:
+            continue
+        if joined and low - joined[-1][1] < PAUSE_BLIP_SECONDS:
+            joined[-1] = (joined[-1][0], max(high, joined[-1][1]))
+        else:
+            joined.append((low, high))
+    return [(round(low, 2), round(high, 2)) for low, high in joined if high - low >= TALK_PAUSE_SECONDS]
+
+
+def clip_pauses(target: Path, duration: float) -> list[tuple[float, float]] | None:
+    """His long pauses in a clip, from the clip's own sound, or None before prepare has cut it. Sound that can't be read
+    gives None too: timing is then judged by the clock, as the check advises and never blocks."""
+    audio = target / "public" / "audio.m4a"
+    if not audio.exists():
+        return None
+    try:
+        return long_pauses(speech_pauses(audio), duration)
+    except (StudioError, OSError):
+        return None
+
+
+def paused_for(pauses: list[tuple[float, float]], begin: float, end: float) -> float:
+    """Seconds of his long pauses between begin and end."""
+    return sum(max(0.0, min(high, end) - max(low, begin)) for low, high in pauses)
+
+
 def media_duration(path: Path) -> float:
     return float(media_info(path).get("format", {}).get("duration", 0))
 
@@ -867,9 +906,15 @@ def _check_icons(scene: dict, name: str, known: set[str] | None, drawn: set[str]
     return errors
 
 
-def check_storyboard(board: object, clip: dict, motions: dict[str, Path] | None = None) -> tuple[list[str], list[str]]:
+def check_storyboard(
+    board: object,
+    clip: dict,
+    motions: dict[str, Path] | None = None,
+    pauses: list[tuple[float, float]] | None = None,
+) -> tuple[list[str], list[str]]:
     """(errors, warnings) for a storyboard against its clip. A storyboard with errors can't be rendered. `motions` is
-    where the moving pictures it can name are (see motion_files)."""
+    where the moving pictures it can name are (see motion_files). `pauses` are his long pauses in the clip (see
+    clip_pauses); with them, timing is judged by when he actually talks."""
     errors: list[str] = []
     warnings: list[str] = []
     scenes = board.get("scenes") if isinstance(board, dict) else None
@@ -912,13 +957,20 @@ def check_storyboard(board: object, clip: dict, motions: dict[str, Path] | None 
         elif layout == "split" and not clip.get("has_video"):
             errors.append(f"{name}: this talk has no video, so a split scene can't be shown.")
         hold = HOLD_SECONDS.get("speaker" if kind == "speaker" else layout, HOLD_SECONDS["full"])
-        if number == 1 and kind == "hook":
+        opening = number == 1 and kind == "hook"
+        if opening:
             hold = HOLD_SECONDS["hook"]
         elif kind == "picture":
             hold = HOLD_SECONDS["picture"]
-        if end - begin > hold:
+        length = end - begin
+        # the opening hook must land at once, so it keeps the clock; every other limit counts the time he talks
+        talking = length - (paused_for(pauses, begin, end) if pauses is not None and not opening else 0.0)
+        if talking > hold:
             advice = "Cut to a graphic or a split scene." if kind == "speaker" else "Split it, or cut to the speaker."
-            warnings.append(f"{name} stays up for {end - begin:.0f}s; keep it under {hold:g}s. {advice}")
+            said = f"{length:.0f}s"
+            if f"{talking:.0f}" != f"{length:.0f}":
+                said += f", {talking:.0f}s of it while he speaks"
+            warnings.append(f"{name} stays up for {said}; keep it under {hold:g}s. {advice}")
         if kind == previous and kind != "speaker":
             warnings.append(f"{name} repeats the scene type before it.")
         expected, previous = end, kind
@@ -994,19 +1046,22 @@ def check_storyboard(board: object, clip: dict, motions: dict[str, Path] | None 
     def well_formed(scene: object) -> bool:
         if not isinstance(scene, dict) or scene.get("type") not in SCENES:
             return False
+        if scene["type"] != "speaker" and scene.get("layout", "full") not in LAYOUTS:
+            return False
         return all(isinstance(scene.get(field), (int, float)) for field in ("from", "to"))
 
     if all(well_formed(scene) for scene in scenes):
-        warnings += layout_warnings(scenes, clip)
+        warnings += layout_warnings(scenes, clip, pauses)
     return errors, warnings
 
 
 LAYOUT_NAMES = {"speaker": "the speaker full screen", "split": "the split", "full": "a full-screen graphic"}
 
 
-def layout_warnings(scenes: list[dict], clip: dict) -> list[str]:
-    """Warnings for layouts that change too soon or too often. Scenes in a row with the same layout are one hold: the
-    video stays where it is and only the graphic changes, so that reads as calm, not as a jump."""
+def layout_holds(scenes: list[dict], clip: dict) -> list[dict]:
+    """Scenes in a row with the same layout, as one hold each: the video stays where it is and only the graphic
+    changes, so that reads as calm, not as a jump. The opening hook, a full graphic covering a join and the end card
+    are exempt from the hold rules."""
     holds: list[dict] = []
     for number, scene in enumerate(scenes, 1):
         layout = "speaker" if scene["type"] == "speaker" else scene.get("layout", "full")
@@ -1016,30 +1071,56 @@ def layout_warnings(scenes: list[dict], clip: dict) -> list[str]:
             holds.append(
                 {"layout": layout, "from": scene["from"], "to": scene["to"], "number": number, "kind": scene["type"]}
             )
+            holds[-1]["scenes"] = []
         holds[-1]["last"] = scene["type"]
-    floor = MIN_LAYOUT_SECONDS.get(clip.get("format"), MIN_LAYOUT_SECONDS["short"])
+        holds[-1]["scenes"].append((number, scene))
     joins = clip.get("joins", [])
-    warnings = []
     for index, hold in enumerate(holds):
-        length = hold["to"] - hold["from"]
-        exempt = (
+        hold["exempt"] = (
             (index == 0 and hold["kind"] == "hook")
             or (hold["layout"] == "full" and any(hold["from"] <= join <= hold["to"] for join in joins))
             or (index == len(holds) - 1 and hold["last"] == "end")
         )
-        if length >= floor or exempt:
+    return holds
+
+
+def layout_warnings(scenes: list[dict], clip: dict, pauses: list[tuple[float, float]] | None = None) -> list[str]:
+    """Warnings for layouts that change too soon or too often. With his long pauses, also for a hold he barely speaks
+    in, and for a full graphic held still through a long pause."""
+    holds = layout_holds(scenes, clip)
+    floor = MIN_LAYOUT_SECONDS.get(clip.get("format"), MIN_LAYOUT_SECONDS["short"])
+    warnings = []
+    for index, hold in enumerate(holds):
+        if pauses is not None and hold["layout"] == "full":
+            warnings += still_through_pauses(hold["scenes"], pauses, clip.get("joins", []), len(scenes))
+        if hold["exempt"]:
             continue
-        flip = 0 < index < len(holds) - 1 and holds[index - 1]["layout"] == holds[index + 1]["layout"]
-        advice = (
-            f"It cuts away from {LAYOUT_NAMES[holds[index - 1]['layout']]} and straight back, which reads as a jump."
-            if flip
-            else "Join it to the layout beside it."
-        )
-        warnings.append(
-            f"Scene {hold['number']}: {LAYOUT_NAMES[hold['layout']]} holds only {length:.1f}s before the layout "
-            f"changes; hold each layout at least {floor:g}s. {advice} Keep the layout across the beat, such as staying "
-            "in split and changing only the graphic for a punchline."
-        )
+        length = hold["to"] - hold["from"]
+        if length < floor:
+            flip = 0 < index < len(holds) - 1 and holds[index - 1]["layout"] == holds[index + 1]["layout"]
+            advice = (
+                f"It cuts away from {LAYOUT_NAMES[holds[index - 1]['layout']]} and straight back, which reads as a jump."
+                if flip
+                else "Join it to the layout beside it."
+            )
+            warnings.append(
+                f"Scene {hold['number']}: {LAYOUT_NAMES[hold['layout']]} holds only {length:.1f}s before the layout "
+                f"changes; hold each layout at least {floor:g}s. {advice} Keep the layout across the beat, such as "
+                "staying in split and changing only the graphic for a punchline."
+            )
+        elif pauses is not None:
+            talking = length - paused_for(pauses, hold["from"], hold["to"])
+            if talking < floor * SILENT_HOLD_SHARE:
+                gaps = ", ".join(
+                    f"{max(low, hold['from']):.1f}-{min(high, hold['to']):.1f}s"
+                    for low, high in pauses
+                    if high > hold["from"] and low < hold["to"]
+                )
+                warnings.append(
+                    f"Scene {hold['number']}: {LAYOUT_NAMES[hold['layout']]} is up {length:.1f}s but he speaks for only "
+                    f"{talking:.1f}s of it; he pauses at {gaps}. By his speech it is a short cut, ending as he starts "
+                    "or stops. Hold it on into what he says next, or keep the layout beside it through his pause."
+                )
     minutes = clip["duration"] / 60
     changes = len(holds) - 1
     if minutes >= 0.5 and changes / minutes > MAX_LAYOUT_CHANGES_A_MINUTE:
@@ -1048,6 +1129,42 @@ def layout_warnings(scenes: list[dict], clip: dict) -> list[str]:
             f"about six and no more than {MAX_LAYOUT_CHANGES_A_MINUTE}. Plan fewer, longer holds."
         )
     return warnings
+
+
+def still_through_pauses(
+    scenes: list[tuple[int, dict]], pauses: list[tuple[float, float]], joins: list[float], last: int
+) -> list[str]:
+    """Full graphics, given as (number, scene), that stay still through a long pause. His pause is part of his
+    delivery, and a still card hides it. A row or chip appearing inside the pause breaks it into still stretches. The
+    opening hook, a graphic covering a join and the end card (scene `last`) must stay full screen, so they may."""
+    found = []
+    for number, scene in scenes:
+        if (
+            (number == 1 and scene["type"] == "hook")
+            or (number == last and scene["type"] == "end")
+            or any(scene["from"] <= join <= scene["to"] for join in joins)
+        ):
+            continue
+        shown = [
+            entry.get("at")
+            for field in ("rows", "items", "lines", "chips")
+            for entry in scene.get(field) or []
+            if isinstance(entry, dict) and isinstance(entry.get("at"), (int, float))
+        ]
+        for low, high in pauses:
+            low, high = max(low, scene["from"]), min(high, scene["to"])
+            if high - low < STILL_PAUSE_SECONDS:
+                continue
+            marks = [low] + sorted(at for at in shown if low < at < high) + [high]
+            still = max(after - before for before, after in zip(marks, marks[1:]))
+            if still < STILL_PAUSE_SECONDS:
+                continue
+            found.append(
+                f"Scene {number} ({scene['type']}) stays up through a {high - low:.1f}s pause ({low:.1f}-{high:.1f}s) "
+                f"with nothing new on screen for {still:.1f}s. His pause carries the moment: show him for it, with "
+                "the graphic in split, or cut to him."
+            )
+    return found
 
 
 def picture_specs(board: dict) -> dict[str, dict]:
@@ -1438,7 +1555,7 @@ def load_board(folder: Path, number: int) -> tuple[Path, dict, dict, list[str]]:
     target = clip_folder(folder, number)
     clip = read_json(target / "clip.json")
     board = read_json(target / "storyboard.json")
-    errors, warnings = check_storyboard(board, clip, motion_files(folder))
+    errors, warnings = check_storyboard(board, clip, motion_files(folder), clip_pauses(target, clip["duration"]))
     if errors:
         raise StudioError("The storyboard isn't ready:\n  " + "\n  ".join(errors))
     return target, clip, board, warnings
