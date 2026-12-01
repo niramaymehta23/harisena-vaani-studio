@@ -145,12 +145,113 @@ class TestLongPauseBreaks(unittest.TestCase):
     def test_a_short_page_stays_up_long_enough_to_read(self):
         words = [
             {"start": 0.0, "end": 0.15, "text": "Sitting"},
-            {"start": 3.0, "end": 3.3, "text": "right"},
-            {"start": 3.35, "end": 3.6, "text": "out."},
+            {"start": 3.5, "end": 3.8, "text": "right"},
+            {"start": 3.85, "end": 4.1, "text": "out."},
         ]
         pages = studio.caption_pages(words, 0.0, 5.0, max_chars=60)
         self.assertEqual([p["text"] for p in pages], ["Sitting", "right out."])
         self.assertEqual(pages[0]["to"], 1.0)
+
+
+def spoken(*parts):
+    """Words from (text, start, end)."""
+    return [{"text": text, "start": start, "end": end} for text, start, end in parts]
+
+
+class TestPhrasePauses(unittest.TestCase):
+    """His English is shared out over his Gujarati, so where a pause falls among the words is a guess: a pause of a
+    few seconds breaks the page at the phrase's own punctuation, or not at all."""
+
+    def texts(self, words, end=10.0, max_chars=60):
+        return [p["text"] for p in studio.caption_pages(words, 0.0, end, max_chars=max_chars)]
+
+    def test_a_pause_ends_the_page_at_the_phrase_own_punctuation(self):
+        words = spoken(
+            ("There", 0.0, 0.2), ("has", 0.25, 0.4), ("to", 0.45, 0.5), ("be", 0.55, 0.6), ("a", 0.65, 0.7),
+            ("target:", 0.75, 1.0), ('"I', 1.05, 1.2),
+            ("want", 3.2, 3.4), ("to", 3.45, 3.5), ("please", 3.55, 3.8), ('him."', 3.85, 4.1),
+        )  # fmt: skip
+        pages = studio.caption_pages(words, 0.0, 6.0, max_chars=60)
+        self.assertEqual([p["text"] for p in pages], ["There has to be a target:", '"I want to please him."'])
+        self.assertEqual(pages[1]["from"], 1.05)
+
+    def test_with_no_punctuation_in_reach_the_phrase_runs_on_over_the_pause(self):
+        words = spoken(
+            ("What", 0.0, 0.3), ("should", 0.35, 0.6), ("we", 2.6, 2.7), ("be", 2.75, 2.8), ("like?", 2.85, 3.1)
+        )
+        self.assertEqual(self.texts(words), ["What should we be like?"])
+
+    def test_the_break_moves_back_at_most_four_words(self):
+        four = spoken(
+            ("Yes,", 0.0, 0.9), ("we", 1.0, 1.1), ("want", 1.15, 1.3), ("to", 1.35, 1.4), ("please", 1.45, 1.7),
+            ("him.", 3.7, 4.0),
+        )  # fmt: skip
+        self.assertEqual(self.texts(four), ["Yes,", "we want to please him."])
+        five = spoken(
+            ("Yes,", 0.0, 0.9), ("we", 1.0, 1.1), ("all", 1.12, 1.2), ("want", 1.25, 1.4), ("to", 1.45, 1.5),
+            ("please", 1.55, 1.8), ("him.", 3.8, 4.1),
+        )  # fmt: skip
+        self.assertEqual(self.texts(five), ["Yes, we all want to please him."])
+
+    def test_a_long_silence_still_ends_the_page_where_it_falls(self):
+        words = spoken(
+            ("a", 0.0, 0.1), ("target:", 0.15, 0.5), ('"I', 0.55, 0.7),
+            ("want", 3.7, 3.9), ("to", 3.95, 4.0), ("please", 4.05, 4.3), ('him."', 4.35, 4.6),
+        )  # fmt: skip
+        self.assertEqual(self.texts(words), ['a target: "I', 'want to please him."'])
+
+    def test_a_page_opening_a_quote_starts_after_the_pause(self):
+        words = spoken(
+            ("He", 0.0, 0.3), ("told", 0.35, 0.7), ("me", 0.75, 1.05), ('"I', 1.1, 1.25),
+            ("want", 3.3, 3.5), ('it."', 3.55, 3.8),
+        )  # fmt: skip
+        self.assertEqual(self.texts(words), ["He told me", '"I want it."'])
+
+    def test_no_break_leaves_a_page_on_a_small_word(self):
+        words = spoken(
+            ("He", 0.0, 0.3), ("became", 0.35, 0.7), ("the", 0.75, 1.05), ('"servant', 1.1, 1.4),
+            ("of", 3.4, 3.5), ('all."', 3.55, 3.8),
+        )  # fmt: skip
+        self.assertEqual(self.texts(words), ['He became the "servant of all."'])
+
+    def test_no_break_leaves_a_page_too_short_to_read(self):
+        words = spoken(
+            ("No,", 0.0, 0.35), ('"Missing', 0.36, 0.9), ("the", 2.3, 2.5), ("target", 2.55, 3.0),
+            ("is", 6.5, 6.7), ('forgiven."', 6.75, 7.2),
+        )  # fmt: skip
+        self.assertEqual(self.texts(words), ['No, "Missing the target', 'is forgiven."'])
+
+    def test_a_phrase_runs_on_over_pauses_only_so_long(self):
+        words = spoken(
+            ("What", 0.0, 0.3), ("should", 2.8, 3.1), ("we", 5.6, 5.9), ("be", 8.4, 8.7), ("like?", 11.2, 11.5)
+        )
+        pages = studio.caption_pages(words, 0.0, 12.0, max_chars=60)
+        self.assertEqual([p["text"] for p in pages], ["What should we", "be like?"])  # "be" leans on "like?"
+        self.assertEqual(pages[1]["from"], 8.4)
+
+    def test_a_phrase_cut_for_running_long_keeps_a_readable_page(self):
+        words = spoken(
+            ("So", 0.0, 0.2), ("that", 0.25, 0.4), ("is", 2.9, 3.0), ("not", 5.5, 5.6), ("the", 8.1, 8.2),
+            ("way.", 10.7, 11.0),
+        )  # fmt: skip
+        self.assertEqual(self.texts(words, end=12.0), ["So that is not the", "way."])
+
+    def test_a_page_is_timed_from_where_the_clip_starts(self):
+        words = spoken(("No,", 9.6, 10.2), ('"Missing', 10.6, 10.9), ("the", 12.3, 12.5), ('target."', 12.55, 13.0))
+        pages = studio.caption_pages(words, 10.0, 20.0, max_chars=60, span=(9.5, 20.0))
+        self.assertEqual([p["text"] for p in pages], ['No, "Missing the target."'])
+
+    def test_a_full_page_never_ends_on_a_lone_quote_mark(self):
+        words = spoken(
+            ("He", 0.0, 0.1), ("said", 0.1, 0.2), ('"', 0.2, 0.25), ("come", 0.25, 0.4), ("home", 0.4, 0.6),
+            ("now.", 0.6, 0.8),
+        )  # fmt: skip
+        pages = self.texts(words, max_chars=16)
+        self.assertFalse(any(text.endswith('"') for text in pages), pages)
+
+    def test_a_lone_quote_mark_ends_nothing(self):
+        self.assertFalse(studio.ends_sentence('"'))
+        self.assertTrue(studio.ends_sentence('it."'))
 
 
 class TestQuoteMarks(unittest.TestCase):

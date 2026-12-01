@@ -288,7 +288,8 @@ def speech_pauses(media: Path) -> list[tuple[float, float]]:
 
 
 def ends_sentence(word: str) -> bool:
-    return word.rstrip(QUOTES)[-1:] in SENTENCE_END
+    mark = word.rstrip(QUOTES)[-1:]
+    return bool(mark) and mark in SENTENCE_END
 
 
 def sentence_lines(words: list[dict]) -> list[dict]:
@@ -351,6 +352,46 @@ def clip_words(words: list[dict], clip: dict) -> list[dict]:
 
 
 MIN_PAGE_SECONDS = 1.0  # the shortest a caption page stays up, when the pause after it leaves room
+PHRASE_PAUSE_SECONDS = 3.0  # a shorter silence breaks a page only where the phrase itself breaks
+PHRASE_RUN_SECONDS = 10.0  # a phrase runs on over such pauses only this long; past it a pause ends the page anyway
+BOUNDARY_REACH = 4  # how many words back such a break may move, to the phrase's own punctuation
+PHRASE_MARKS = ",;:—–" + SENTENCE_END
+OPEN_QUOTES = '"“‘'
+
+
+def leans_on_next(word: dict) -> bool:
+    """A small word that leans on the word after it ("just | an hour"): a page never ends on one."""
+    return word["text"].lower().strip("\"'“”‘’") in HANGING_WORDS
+
+
+def readable(page: list[dict], kept: int, begin: float) -> bool:
+    """Whether the first `kept` words of a page are up long enough to read before the rest start. The page shows from
+    its first word, or from the start of the clip's piece if that word comes before it."""
+    return kept == len(page) or page[kept]["start"] - max(page[0]["start"], begin) >= MIN_PAGE_SECONDS
+
+
+def lean_back(page: list[dict], begin: float) -> int:
+    """How many of a page's words to keep when a pause ends it where it falls: small words leaning on the next go over
+    with it, unless that leaves too little to read."""
+    kept = len(page)
+    while kept > 1 and leans_on_next(page[kept - 1]):
+        kept -= 1
+    return kept if readable(page, kept, begin) else len(page)
+
+
+def phrase_end(page: list[dict], following: dict, begin: float) -> int | None:
+    """How many of a page's words to keep when he pauses before `following`: up to the last punctuation, or the last
+    opening quote, within BOUNDARY_REACH words of the pause. Never a page ending on a small word that leans on the
+    next, nor one too short to read before the words carried over start. None when there is no such place."""
+    for kept in range(len(page), max(1, len(page) - BOUNDARY_REACH) - 1, -1):
+        after = page[kept] if kept < len(page) else following
+        mark = page[kept - 1]["text"].rstrip(QUOTES)[-1:]
+        if not ((mark and mark in PHRASE_MARKS) or after["text"].startswith(tuple(OPEN_QUOTES))):
+            continue
+        if leans_on_next(page[kept - 1]) or not readable(page, kept, begin):
+            continue
+        return kept
+    return None
 
 
 def caption_pages(
@@ -362,14 +403,23 @@ def caption_pages(
     inside = piece_words(words, start, end, span)
     pages: list[list[dict]] = [[]]
     for word in inside:
-        # a long silence always ends the page, so no caption is up seconds before its words are said; a small word that
-        # leans on the next one ("just | an hour") goes over with it
-        if pages[-1] and word["start"] - pages[-1][-1]["end"] >= LINE_GAP_SECONDS:
-            ending = pages[-1]
-            carried = []
-            while len(ending) > 1 and ending[-1]["text"].lower().strip("\"'“”‘’") in HANGING_WORDS:
-                carried.insert(0, ending.pop())
+        silence = word["start"] - pages[-1][-1]["end"] if pages[-1] else 0.0
+        if silence >= PHRASE_PAUSE_SECONDS:
+            # a long silence always ends the page, so no caption is up seconds before its words are said; a small word
+            # that leans on the next one ("just | an hour") goes over with it
+            kept = lean_back(pages[-1], start)
+            pages[-1], carried = pages[-1][:kept], pages[-1][kept:]
             pages.append(carried)
+        elif silence >= LINE_GAP_SECONDS:
+            # his English is shared out over his Gujarati, so where a shorter pause falls among the words is a guess:
+            # break at the phrase's own punctuation near it ("a target: | "I want…"), or let the phrase run on, for a
+            # while; a phrase that has run on too long ends where he pauses, as at a long silence
+            kept = phrase_end(pages[-1], word, start)
+            if kept is None and word["start"] - pages[-1][0]["start"] >= PHRASE_RUN_SECONDS:
+                kept = lean_back(pages[-1], start)
+            if kept is not None:
+                pages[-1], carried = pages[-1][:kept], pages[-1][kept:]
+                pages.append(carried)
         page = pages[-1]
         size = sum(len(w["text"]) + 1 for w in page)
         if page and size + len(word["text"]) > max_chars:
@@ -381,7 +431,8 @@ def caption_pages(
                 return page[at]["start"] - page[at - 1]["end"] >= 0.2
 
             def comma(at: int) -> bool:
-                return page[at - 1]["text"].rstrip(QUOTES)[-1:] in ",;:—–"
+                mark = page[at - 1]["text"].rstrip(QUOTES)[-1:]
+                return bool(mark) and mark in ",;:—–"
 
             def loose(at: int) -> bool:
                 """A page may not end on a word that leans on the next one ("just an | hour")."""
