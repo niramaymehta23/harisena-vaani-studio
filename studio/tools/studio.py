@@ -355,6 +355,7 @@ MIN_PAGE_SECONDS = 1.0  # the shortest a caption page stays up, when the pause a
 PHRASE_PAUSE_SECONDS = 3.0  # a shorter silence breaks a page only where the phrase itself breaks
 PHRASE_RUN_SECONDS = 10.0  # a phrase runs on over such pauses only this long; past it a pause ends the page anyway
 BOUNDARY_REACH = 4  # how many words back such a break may move, to the phrase's own punctuation
+FRAGMENT_WORDS = 2  # a page this short that ends no phrase ("Sitting") runs on over a long silence too
 PHRASE_MARKS = ",;:—–" + SENTENCE_END
 OPEN_QUOTES = '"“‘'
 
@@ -368,6 +369,12 @@ def readable(page: list[dict], kept: int, begin: float) -> bool:
     """Whether the first `kept` words of a page are up long enough to read before the rest start. The page shows from
     its first word, or from the start of the clip's piece if that word comes before it."""
     return kept == len(page) or page[kept]["start"] - max(page[0]["start"], begin) >= MIN_PAGE_SECONDS
+
+
+def fragment(page: list[dict]) -> bool:
+    """A word or two that ends no phrase ("Sitting", "Those without"): never a page on its own."""
+    mark = page[-1]["text"].rstrip(QUOTES)[-1:] if page else ""
+    return 0 < len(page) <= FRAGMENT_WORDS and not (mark and mark in PHRASE_MARKS)
 
 
 def lean_back(page: list[dict], begin: float) -> int:
@@ -404,9 +411,12 @@ def caption_pages(
     pages: list[list[dict]] = [[]]
     for word in inside:
         silence = word["start"] - pages[-1][-1]["end"] if pages[-1] else 0.0
-        if silence >= PHRASE_PAUSE_SECONDS:
-            # a long silence always ends the page, so no caption is up seconds before its words are said; a small word
-            # that leans on the next one ("just | an hour") goes over with it
+        if silence >= PHRASE_PAUSE_SECONDS and not (
+            fragment(pages[-1]) and word["start"] - pages[-1][0]["start"] < PHRASE_RUN_SECONDS
+        ):
+            # a long silence ends the page, so no caption is up seconds before its words are said; a small word that
+            # leans on the next one ("just | an hour") goes over with it. Only a word or two that ends no phrase
+            # ("Sitting", then 3s, "right out in the open, he taught her.") runs on into its clause, as one page
             kept = lean_back(pages[-1], start)
             pages[-1], carried = pages[-1][:kept], pages[-1][kept:]
             pages.append(carried)
@@ -477,7 +487,7 @@ def caption_pages(
     for current, following in zip(result, result[1:]):
         if following["from"] - current["to"] < 0.6:
             current["to"] = following["from"]
-    # a page cut short by a long pause ("Sitting", then silence) stays up long enough to read, as far as the pause allows
+    # a page cut short by a long pause ("Well?", then silence) stays up long enough to read, as far as the pause allows
     for index, current in enumerate(result):
         limit = result[index + 1]["from"] if index + 1 < len(result) else round(end - start, 3)
         if current["to"] - current["from"] < MIN_PAGE_SECONDS:

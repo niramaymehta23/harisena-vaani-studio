@@ -142,20 +142,36 @@ class TestLongPauseBreaks(unittest.TestCase):
         self.assertEqual([p["text"] for p in pages], ["So she went", "to thank him."])
         self.assertEqual(pages[1]["from"], 3.9)
 
-    def test_a_short_page_stays_up_long_enough_to_read(self):
-        words = [
-            {"start": 0.0, "end": 0.15, "text": "Sitting"},
-            {"start": 3.5, "end": 3.8, "text": "right"},
-            {"start": 3.85, "end": 4.1, "text": "out."},
-        ]
-        pages = studio.caption_pages(words, 0.0, 5.0, max_chars=60)
+    def test_a_word_or_two_before_a_long_silence_runs_on_into_its_clause(self):
+        # the user saw "Sitting" alone, then "right out in the open, he taught her.": one block, they said
+        words = spoken(("Sitting", 0.0, 0.15), ("right", 3.5, 3.8), ("out.", 3.85, 4.1))
+        self.assertEqual(paged(words), ["Sitting right out."])
+        words = spoken(('"Those', 0.0, 0.3), ("without", 0.4, 0.9), ("a", 4.2, 4.3), ('goal..."', 4.35, 4.9))
+        self.assertEqual(paged(words), ['"Those without a goal..."'])
+
+    def test_a_long_silence_still_ends_three_words_or_a_finished_phrase(self):
+        self.assertEqual(
+            paged(spoken(("Well?", 0.0, 0.4), ("Would", 3.5, 3.7), ("he?", 3.75, 4.0))), ["Well?", "Would he?"]
+        )
+        self.assertEqual(
+            paged(spoken(("Years", 0.0, 0.3), ("later,", 0.35, 0.7), ("he", 3.8, 3.9), ("came.", 3.95, 4.2))),
+            ["Years later,", "he came."],
+        )
+
+    def test_a_fragment_runs_on_only_so_long(self):
+        words = spoken(("Sitting", 0.0, 0.15), ("right", 11.0, 11.3), ("out.", 11.35, 11.6))
+        pages = studio.caption_pages(words, 0.0, 12.0, max_chars=60)
         self.assertEqual([p["text"] for p in pages], ["Sitting", "right out."])
-        self.assertEqual(pages[0]["to"], 1.0)
+        self.assertEqual(pages[0]["to"], 1.0)  # still up long enough to read
 
 
 def spoken(*parts):
     """Words from (text, start, end)."""
     return [{"text": text, "start": start, "end": end} for text, start, end in parts]
+
+
+def paged(words, end=12.0, max_chars=60):
+    return [p["text"] for p in studio.caption_pages(words, 0.0, end, max_chars=max_chars)]
 
 
 class TestPhrasePauses(unittest.TestCase):

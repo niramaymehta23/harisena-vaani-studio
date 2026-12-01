@@ -298,6 +298,8 @@ lit word would drift off the speech. For the same reason a page breaks at his pa
 more ends the page where it falls, so nothing is up long before it is said, but a shorter pause ends it only at the
 phrase's own punctuation near it ("There has to be a target:" | ""I want to please him.""), or the phrase runs on
 over it (for up to 10s: one clause said slowly stays one page). Such a break never leaves a page on a small word ("the |") or one gone in under a second.
+A word or two that ends no phrase runs on over a long silence too, for up to 10s: "Sitting", 3s, then "right out in
+the open, he taught her." is one page, as the user asked.
 
 **Pacing.** Keep the hook under 4.5s, a full graphic under 8s, a split under 15s and the speaker alone under 15s,
 counting the time he talks (his pauses of a second or more don't count, except in the hook); the check warns past these. Change the picture whenever the idea changes, but within a layout where you can (see Layout
