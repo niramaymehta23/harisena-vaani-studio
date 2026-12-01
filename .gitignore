@@ -39,6 +39,7 @@ studio/inbox/*
 !studio/inbox/.gitkeep
 studio/talks/*
 !studio/talks/.gitkeep
+studio/archive/
 studio/rules/*
 !studio/rules/*.example.md
 !studio/rules/clip_rules.md

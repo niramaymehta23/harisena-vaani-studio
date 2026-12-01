@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 HOME = Path(os.environ.get("STUDIO_HOME") or Path(__file__).resolve().parents[1])
@@ -32,6 +33,7 @@ LINE_GAP_SECONDS = 1.2  # a silence this long in the subtitles also ends a line
 LIMITS = {"short": (30.0, 180.0), "long": (180.0, 600.0)}
 SNAP_WINDOW_SECONDS = 2.5  # how far a cut may move to land on a real pause
 SNAP_THRESHOLDS_DB = (-35, -30, -25, -20)  # a quiet room first, then a noisier hall
+JOIN_BREATH_SECONDS = 0.35  # of the pause at a cut around skipped lines, each side keeps up to this much
 OVERLAP_SHARE = 0.5  # two clips of one format sharing more than this of the shorter one are the same clip
 CAPTION_CHARS = {"short": 60, "long": 84}
 FPS = 30
@@ -45,7 +47,7 @@ INSTAGRAM_LIMIT = 2200
 SCENES = {
     "hook": {"required": {"headline": 70}, "optional": {"kicker": 30}},
     "punch": {"required": {"text": 32}, "optional": {"sub": 50}},
-    "quote": {"required": {"text": 130}, "optional": {}},
+    "quote": {"required": {"text": 130}, "optional": {"sub": 40}},
     "compare": {"required": {"title": 50}, "optional": {}, "rows": (2, 5, 26)},
     "list": {"required": {"title": 50}, "optional": {}, "items": (2, 5, 52)},
     "agna": {"required": {"text": 90}, "optional": {"label": 20}},
@@ -60,13 +62,43 @@ MIN_SCENE_SECONDS = 2.0
 # Pacing, as warnings: a graphic alone on screen goes stale fast, one beside the speaker lasts a little longer, the hook
 # must land at once, and a long stretch of the speaker alone wants a graphic to lift it.
 HOLD_SECONDS = {"full": 8.0, "split": 15.0, "hook": 4.5, "speaker": 15.0, "picture": 12.0}
-STYLES = ("paper", "engraving", "editorial")  # the art directions in remotion/src/looks.ts, all light
+# Layout holds, as warnings: how long one of the three pictures (the speaker full screen, a split, a full graphic) stays
+# before the next, however many scenes it spans. Clips that changed layout every two seconds felt jumpy. The opening
+# hook, a full graphic covering a join and the end card are exempt.
+MIN_LAYOUT_SECONDS = {"short": 4.0, "long": 5.0}
+MAX_LAYOUT_CHANGES_A_MINUTE = 8  # aim for about six
+# He speaks slowly and pauses long, so scene timing is judged by when he actually talks, from the clip's own sound: a
+# shot six seconds long can be five seconds of pause with his next words only starting as it ends. A silence this long
+# is him pausing, not the rhythm of his words; a blip shorter than PAUSE_BLIP_SECONDS (a cough, a creak) doesn't end it.
+TALK_PAUSE_SECONDS = 1.0
+PAUSE_BLIP_SECONDS = 0.15
+SILENT_HOLD_SHARE = 0.5  # a hold he talks in for under this share of the hold floor is, by his speech, a short cut
+STILL_PAUSE_SECONDS = 3.0  # a full graphic held through a pause this long hides the pause his face would carry
+# the art directions in remotion/src/looks.ts, all light
+STYLES = ("paper", "engraving", "editorial", "pixel", "folk", "watercolour", "riso", "sketchbook", "clay")
 LAYOUTS = ("full", "split")
 ICON_INDEX = REMOTION / "node_modules" / "@phosphor-icons" / "react" / "dist" / "index.d.ts"
+MOTIONS = REMOTION / "src" / "motions"  # the studio's moving pictures, drawn by motions.py
+MOTION_BYTES = 1_000_000  # it becomes part of the clip's props
+MOTION_LAYERS = (0, 1, 3, 4)  # Lottie's nested drawing, solid, empty and shape layers
+KEBAB = r"[a-z0-9]+(-[a-z0-9]+)*"
 # Generated illustrations (Gemini). The key comes from GEMINI_API_KEY, or the macOS Keychain item below; never a file.
 GEMINI_API = "https://generativelanguage.googleapis.com/v1beta"
 KEYCHAIN_ITEM = "harisena-gemini"
+# The models that make every picture, cheapest first: the first one this key can use. Dollars a picture on
+# 24 Nov 2026: 2.1 and Flash-Lite 0.034, 2.5 Flash 0.039, 3.1 Flash 0.067; Pro 0.134.
+CHEAP_IMAGE_MODELS = (
+    "gemini-nano-banana-2.1",
+    "gemini-3.1-flash-lite-image",
+    "gemini-2.5-flash-image",
+    "gemini-3.1-flash-image",
+)
+# Only for a picture marked complex, or one the cheap model failed on. Keep old names: the notes on kept pictures use them.
+PRO_IMAGE_MODELS = ("gemini-3-pro-image",)
+# How many pictures a run may move to Pro by itself. Past that the cheap model is down, not the pictures too hard for it.
+PRO_FALLBACKS = 2
 PICTURE_DESCRIPTION = (12, 300)
+COMPLEX_REASON = (5, 160)
 # Words that would put a person in a generated picture. The only images of people are from the talk's own video.
 PEOPLE_WORDS = (
     "man",
@@ -115,12 +147,40 @@ PICTURE_STYLES = {
     "(warm orange, sunny yellow, cream, deep green), minimal shading",
     "engraving": "a classic engraved print illustration: fine cross-hatching and line work in dark sepia ink with a "
     "few washes of muted gold and red, like an old book plate",
+    "pixel": "clean, light pixel art like a 16-bit game sprite: crisp, clearly visible square pixels, a dark navy "
+    "pixel outline, simple shading in a few flat tones, soft daylight colours (cream, soft blue, light green, sunny "
+    "yellow, warm orange)",
+    "folk": "an Indian folk painting in the manner of Pichwai and Madhubani cloths: flat colours inside fine, even dark "
+    "maroon outlines, the larger shapes filled with delicate patterns of lines and dots, in lotus pink, leaf green, "
+    "muted gold and cream, with no shading",
+    "watercolour": "a storybook watercolour painting: soft transparent washes with blooms of pigment and darker dried "
+    "edges, loose thin blue-grey ink lines, the object in its own natural colours kept light and warm",
+    "riso": "a two-ink risograph print: flat pink and flat teal with visible halftone dots, printed slightly out of "
+    "register, thick dark blue-green outlines, the object's palest parts left as cream paper, and no other inks",
+    "sketchbook": "a doodle in a school notebook, coloured in: confident, slightly wobbly dark navy marker outlines, "
+    "filled with visible diagonal pencil strokes in the object's own natural colours, kept bright and light",
+    "clay": "a small soft clay model in gentle studio light, like a stop-motion set: rounded, puffy shapes, smooth matte "
+    "clay, the object in its own colours softened to warm pastels, with no added decoration",
 }
-LOOK_GROUNDS = {"paper": "#ece3d1", "engraving": "#efe7d6", "editorial": "#f4ecdc"}
+LOOK_GROUNDS = {
+    "paper": "#ece3d1",
+    "engraving": "#efe7d6",
+    "editorial": "#f4ecdc",
+    "pixel": "#f5f0df",
+    "folk": "#f8efdc",
+    "watercolour": "#faf6ec",
+    "riso": "#f6efdf",
+    "sketchbook": "#fbf6e9",
+    "clay": "#fbeee3",
+}
 
 
 class StudioError(Exception):
     pass
+
+
+class NoPicture(StudioError):
+    """Gemini answered, but with no picture in it."""
 
 
 # ---- Text and timing ---------------------------------------------------------------------------------------------
@@ -228,7 +288,8 @@ def speech_pauses(media: Path) -> list[tuple[float, float]]:
 
 
 def ends_sentence(word: str) -> bool:
-    return word.rstrip(QUOTES)[-1:] in SENTENCE_END
+    mark = word.rstrip(QUOTES)[-1:]
+    return bool(mark) and mark in SENTENCE_END
 
 
 def sentence_lines(words: list[dict]) -> list[dict]:
@@ -290,6 +351,56 @@ def clip_words(words: list[dict], clip: dict) -> list[dict]:
     return timed
 
 
+MIN_PAGE_SECONDS = 1.0  # the shortest a caption page stays up, when the pause after it leaves room
+PHRASE_PAUSE_SECONDS = 3.0  # a shorter silence breaks a page only where the phrase itself breaks
+PHRASE_RUN_SECONDS = 10.0  # a phrase runs on over such pauses only this long; past it a pause ends the page anyway
+BOUNDARY_REACH = 4  # how many words back such a break may move, to the phrase's own punctuation
+FRAGMENT_WORDS = 2  # a page this short that ends no phrase ("Sitting") runs on over a long silence too
+PHRASE_MARKS = ",;:—–" + SENTENCE_END
+OPEN_QUOTES = '"“‘'
+
+
+def leans_on_next(word: dict) -> bool:
+    """A small word that leans on the word after it ("just | an hour"): a page never ends on one."""
+    return word["text"].lower().strip("\"'“”‘’") in HANGING_WORDS
+
+
+def readable(page: list[dict], kept: int, begin: float) -> bool:
+    """Whether the first `kept` words of a page are up long enough to read before the rest start. The page shows from
+    its first word, or from the start of the clip's piece if that word comes before it."""
+    return kept == len(page) or page[kept]["start"] - max(page[0]["start"], begin) >= MIN_PAGE_SECONDS
+
+
+def fragment(page: list[dict]) -> bool:
+    """A word or two that ends no phrase ("Sitting", "Those without"): never a page on its own."""
+    mark = page[-1]["text"].rstrip(QUOTES)[-1:] if page else ""
+    return 0 < len(page) <= FRAGMENT_WORDS and not (mark and mark in PHRASE_MARKS)
+
+
+def lean_back(page: list[dict], begin: float) -> int:
+    """How many of a page's words to keep when a pause ends it where it falls: small words leaning on the next go over
+    with it, unless that leaves too little to read."""
+    kept = len(page)
+    while kept > 1 and leans_on_next(page[kept - 1]):
+        kept -= 1
+    return kept if readable(page, kept, begin) else len(page)
+
+
+def phrase_end(page: list[dict], following: dict, begin: float) -> int | None:
+    """How many of a page's words to keep when he pauses before `following`: up to the last punctuation, or the last
+    opening quote, within BOUNDARY_REACH words of the pause. Never a page ending on a small word that leans on the
+    next, nor one too short to read before the words carried over start. None when there is no such place."""
+    for kept in range(len(page), max(1, len(page) - BOUNDARY_REACH) - 1, -1):
+        after = page[kept] if kept < len(page) else following
+        mark = page[kept - 1]["text"].rstrip(QUOTES)[-1:]
+        if not ((mark and mark in PHRASE_MARKS) or after["text"].startswith(tuple(OPEN_QUOTES))):
+            continue
+        if leans_on_next(page[kept - 1]) or not readable(page, kept, begin):
+            continue
+        return kept
+    return None
+
+
 def caption_pages(
     words: list[dict], start: float, end: float, max_chars: int, span: tuple[float, float] | None = None
 ) -> list[dict]:
@@ -299,6 +410,26 @@ def caption_pages(
     inside = piece_words(words, start, end, span)
     pages: list[list[dict]] = [[]]
     for word in inside:
+        silence = word["start"] - pages[-1][-1]["end"] if pages[-1] else 0.0
+        if silence >= PHRASE_PAUSE_SECONDS and not (
+            fragment(pages[-1]) and word["start"] - pages[-1][0]["start"] < PHRASE_RUN_SECONDS
+        ):
+            # a long silence ends the page, so no caption is up seconds before its words are said; a small word that
+            # leans on the next one ("just | an hour") goes over with it. Only a word or two that ends no phrase
+            # ("Sitting", then 3s, "right out in the open, he taught her.") runs on into its clause, as one page
+            kept = lean_back(pages[-1], start)
+            pages[-1], carried = pages[-1][:kept], pages[-1][kept:]
+            pages.append(carried)
+        elif silence >= LINE_GAP_SECONDS:
+            # his English is shared out over his Gujarati, so where a shorter pause falls among the words is a guess:
+            # break at the phrase's own punctuation near it ("a target: | "I want…"), or let the phrase run on, for a
+            # while; a phrase that has run on too long ends where he pauses, as at a long silence
+            kept = phrase_end(pages[-1], word, start)
+            if kept is None and word["start"] - pages[-1][0]["start"] >= PHRASE_RUN_SECONDS:
+                kept = lean_back(pages[-1], start)
+            if kept is not None:
+                pages[-1], carried = pages[-1][:kept], pages[-1][kept:]
+                pages.append(carried)
         page = pages[-1]
         size = sum(len(w["text"]) + 1 for w in page)
         if page and size + len(word["text"]) > max_chars:
@@ -310,13 +441,28 @@ def caption_pages(
                 return page[at]["start"] - page[at - 1]["end"] >= 0.2
 
             def comma(at: int) -> bool:
-                return page[at - 1]["text"].rstrip(QUOTES)[-1:] in ",;:—–"
+                mark = page[at - 1]["text"].rstrip(QUOTES)[-1:]
+                return bool(mark) and mark in ",;:—–"
 
             def loose(at: int) -> bool:
                 """A page may not end on a word that leans on the next one ("just an | hour")."""
                 return page[at - 1]["text"].lower().strip("\"'“”‘’") in HANGING_WORDS
 
-            cut = next((at for at in range(len(page) - 1, 0, -1) if good(at, comma)), None)
+            def finishes(at: int, test) -> bool:
+                """The sentence's last word doesn't fit: break earlier, so the rest of the sentence ends on the next
+                page with it, instead of a page that starts with the word and runs on into the next sentence."""
+                rest = sum(len(w["text"]) + 1 for w in page[at:]) + len(word["text"])
+                kept = sum(len(w["text"]) + 1 for w in page[:at])
+                return rest <= max_chars and kept >= max_chars // 4 and test(at)
+
+            cut = None
+            if ends_sentence(word["text"]):
+                for test in (comma, lambda at: pause(at) and not loose(at)):
+                    cut = next((at for at in range(len(page) - 1, 0, -1) if finishes(at, test)), None)
+                    if cut is not None:
+                        break
+            if cut is None:
+                cut = next((at for at in range(len(page) - 1, 0, -1) if good(at, comma)), None)
             if cut is None:
                 cut = next((at for at in range(len(page) - 1, 0, -1) if good(at, pause) and not loose(at)), None)
             if cut is None:
@@ -341,6 +487,11 @@ def caption_pages(
     for current, following in zip(result, result[1:]):
         if following["from"] - current["to"] < 0.6:
             current["to"] = following["from"]
+    # a page cut short by a long pause ("Well?", then silence) stays up long enough to read, as far as the pause allows
+    for index, current in enumerate(result):
+        limit = result[index + 1]["from"] if index + 1 < len(result) else round(end - start, 3)
+        if current["to"] - current["from"] < MIN_PAGE_SECONDS:
+            current["to"] = round(min(current["from"] + MIN_PAGE_SECONDS, limit), 3)
     return result
 
 
@@ -550,6 +701,38 @@ def media_info(path: Path) -> dict:
     return json.loads(data.stdout)
 
 
+def long_pauses(pauses: list[tuple[float, float]], duration: float) -> list[tuple[float, float]]:
+    """His pauses of TALK_PAUSE_SECONDS or more within a clip of `duration` seconds, in clip time. Two pauses split
+    only by a blip are one pause."""
+    joined: list[tuple[float, float]] = []
+    for low, high in sorted(pauses):
+        low, high = max(0.0, low), min(duration, high)
+        if high <= low:
+            continue
+        if joined and low - joined[-1][1] < PAUSE_BLIP_SECONDS:
+            joined[-1] = (joined[-1][0], max(high, joined[-1][1]))
+        else:
+            joined.append((low, high))
+    return [(round(low, 2), round(high, 2)) for low, high in joined if high - low >= TALK_PAUSE_SECONDS]
+
+
+def clip_pauses(target: Path, duration: float) -> list[tuple[float, float]] | None:
+    """His long pauses in a clip, from the clip's own sound, or None before prepare has cut it. Sound that can't be read
+    gives None too: timing is then judged by the clock, as the check advises and never blocks."""
+    audio = target / "public" / "audio.m4a"
+    if not audio.exists():
+        return None
+    try:
+        return long_pauses(speech_pauses(audio), duration)
+    except (StudioError, OSError):
+        return None
+
+
+def paused_for(pauses: list[tuple[float, float]], begin: float, end: float) -> float:
+    """Seconds of his long pauses between begin and end."""
+    return sum(max(0.0, min(high, end) - max(low, begin)) for low, high in pauses)
+
+
 def media_duration(path: Path) -> float:
     return float(media_info(path).get("format", {}).get("duration", 0))
 
@@ -574,24 +757,31 @@ def silences(media: Path, start: float, seconds: float, threshold: int) -> list[
     return pauses
 
 
-def snap_cut(media: Path, at: float, *, starting: bool) -> tuple[float, bool]:
-    """Move a cut to the nearest real pause: a start to where the pause ends, an end to where it begins."""
+def snap_cut(media: Path, at: float, *, starting: bool, breath: float = 0.0) -> tuple[float, bool]:
+    """Move a cut to the nearest real pause: a start to where the pause ends, an end to where it begins. `breath` keeps
+    up to that much of the pause (never more than half of it), so speech either side of a join doesn't run together."""
     for threshold in SNAP_THRESHOLDS_DB:
         pauses = silences(media, at - SNAP_WINDOW_SECONDS, SNAP_WINDOW_SECONDS * 2, threshold)
-        edges = [pause[1] if starting else pause[0] for pause in pauses]
-        edges = [edge for edge in edges if abs(edge - at) <= SNAP_WINDOW_SECONDS]
-        if edges:
-            best = min(edges, key=lambda edge: abs(edge - at))
-            return round(max(0.0, best - 0.06 if starting else best + 0.12), 3), True
+        near = [pause for pause in pauses if abs((pause[1] if starting else pause[0]) - at) <= SNAP_WINDOW_SECONDS]
+        if near:
+            low, high = min(near, key=lambda pause: abs((pause[1] if starting else pause[0]) - at))
+            keep = max(0.06 if starting else 0.12, min(breath, (high - low) / 2 - 0.01))
+            return round(max(0.0, high - keep if starting else low + keep), 3), True
     return at, False
 
 
 def snap_clip(clip: dict, media: Path) -> None:
-    """Move every cut of a clip, including the ones around skipped lines, onto a real pause."""
+    """Move every cut of a clip, including the ones around skipped lines, onto a real pause. At a join each side keeps
+    a breath of the pause, so the two pieces meet like a natural pause in his speech."""
     moved, all_ok = [], True
-    for segment in segments_of(clip):
-        start, start_ok = snap_cut(media, segment["start"], starting=True)
-        end, end_ok = snap_cut(media, segment["end"], starting=False)
+    pieces = segments_of(clip)
+    for index, segment in enumerate(pieces):
+        start, start_ok = snap_cut(
+            media, segment["start"], starting=True, breath=JOIN_BREATH_SECONDS if index > 0 else 0.0
+        )
+        end, end_ok = snap_cut(
+            media, segment["end"], starting=False, breath=JOIN_BREATH_SECONDS if index < len(pieces) - 1 else 0.0
+        )
         moved.append({**segment, "start": start, "end": end})
         all_ok = all_ok and start_ok and end_ok
     ordered = all(a["end"] < b["start"] for a, b in zip(moved, moved[1:])) and all(m["end"] > m["start"] for m in moved)
@@ -657,40 +847,135 @@ def icon_names() -> set[str] | None:
     return {re.sub(r"(?<!^)(?=[A-Z0-9])", "-", name).lower() for name in names}
 
 
-def _check_icons(scene: dict, name: str, known: set[str] | None, pictures: set[str] = frozenset()) -> list[str]:
+def motion_files(folder: Path) -> dict[str, Path]:
+    """The moving pictures a talk's storyboards can name: the studio's own, and any Lottie file in its motions folder."""
+    return {path.stem: path for place in (MOTIONS, folder / "motions") for path in sorted(place.glob("*.json"))}
+
+
+def read_motion(path: Path) -> dict:
+    """A moving picture's Lottie data, if a clip can play it."""
+
+    def refuse(why: str = "it isn't a Lottie JSON file, or it is damaged."):
+        raise StudioError(f"{path.name} can't be used as a moving picture: {why}")
+
+    def objects(value) -> bool:
+        return isinstance(value, list) and all(isinstance(item, dict) for item in value)
+
+    if path.stat().st_size > MOTION_BYTES:
+        refuse(f"it is over {MOTION_BYTES // 1_000_000} MB.")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        json.dumps(data, allow_nan=False)  # the clip's props can't hold an endless number
+    except (ValueError, RecursionError):
+        refuse()
+    numbers = ("fr", "ip", "op", "w", "h")
+    if not isinstance(data, dict) or not all(isinstance(data.get(key), (int, float)) for key in numbers):
+        refuse()
+    if not objects(data.get("layers")) or not objects(data.get("assets", [])) or not isinstance(data.get("v", ""), str):
+        refuse()
+    if re.match(r"[0-3]\.|4\.0|4\.1\.[0-8]$", data.get("v", "")):
+        refuse("it is from a version of Lottie too old to play. Export it again.")
+    if min(data["fr"], data["w"], data["h"]) <= 0 or data["op"] - data["ip"] < 1 or not data["layers"]:
+        refuse("it has nothing to play.")
+    if data.get("segments"):
+        refuse("it comes in several files. Export it as one.")
+    # the player fetches the fonts and pictures a file names, even those it never draws, so only the drawings are kept
+    for key in ("fonts", "chars"):
+        data.pop(key, None)
+    if "assets" in data:
+        data["assets"] = [asset for asset in data["assets"] if "layers" in asset]
+    drawings = [asset.get("id") for asset in data.get("assets", [])]
+    waiting = [data]
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, list):
+            waiting += value
+        elif isinstance(value, dict):
+            waiting += value.values()
+            # a property's expression is code, run as the clip renders; the player runs one inside a list too
+            x = value.get("x")
+            if isinstance(x, str) or isinstance(x, list) and not all(isinstance(n, (int, float)) for n in x):
+                refuse("it has expressions. Export it with them baked into keyframes.")
+            if not all(objects(value.get(key, [])) for key in ("layers", "shapes", "it")):
+                refuse()
+            for layer in value.get("layers", []):
+                if layer.get("ty") not in MOTION_LAYERS:
+                    refuse("it has text, images or sound. Use drawn shapes only, with text turned into shapes.")
+                if not isinstance(layer.get("ks"), dict) or layer["ty"] == 0 and layer.get("refId") not in drawings:
+                    refuse()
+    return data
+
+
+def _check_motions(motions: object, pictures: object, files: dict[str, Path]) -> tuple[set[str], list[str]]:
+    """The names of the storyboard's moving pictures, which are a list, and any errors."""
+    if motions is None:
+        return set(), []
+    if not isinstance(motions, list) or not all(isinstance(name, str) for name in motions):
+        return set(), ["motions must be a list of names."]
+    errors = []
+    for name in motions:
+        if isinstance(pictures, dict) and name in pictures:
+            errors.append(f"{name!r} is a picture and a motion. Give the picture another name.")
+        elif name not in files:
+            errors.append(
+                f"There is no motion called {name!r}. There are: {', '.join(sorted(files))}. A talk's own Lottie files go "
+                "in its motions folder."
+            )
+        elif files[name].parent != MOTIONS and (MOTIONS / files[name].name).exists():
+            errors.append(f"The talk's motion {name!r} has the name of one of the studio's. Give it another name.")
+        elif not re.fullmatch(KEBAB, name):
+            errors.append(f"Motion name {name!r} must be kebab-case, such as oil-lamp.")
+        else:
+            try:
+                read_motion(files[name])
+            except StudioError as exc:
+                errors.append(str(exc))
+    return set(motions), errors
+
+
+def drawn_names(scene: dict) -> list[str]:
+    """The icons, pictures and moving pictures a scene names."""
+    art = scene.get("art")
+    names = [scene.get("hero"), *(art if isinstance(art, list) else [])]
+    for field in ("rows", "items", "lines"):
+        for entry in scene.get(field) or []:
+            if isinstance(entry, dict):
+                names += [entry.get("left_icon"), entry.get("icon")]
+    return [name for name in names if name is not None]
+
+
+def _check_icons(scene: dict, name: str, known: set[str] | None, drawn: set[str] = frozenset()) -> list[str]:
     if scene.get("icon") is not None:
         return [
             f"{name}: a scene no longer takes an icon (a lone badge read as a stray mark). Show the object as art with "
             "one of the storyboard's pictures, or leave it out."
         ]
-    wanted: list = []
     art = scene.get("art")
     if art is not None:
         if not isinstance(art, list) or not 1 <= len(art) <= 3:
             return [f"{name}: art must be a list of one to three picture or icon names."]
         if scene.get("type") == "speaker":
             return [f"{name}: a speaker scene takes no art."]
-    # art and hero may name one of the storyboard's generated pictures instead of an icon
-    wanted += [n for n in [scene.get("hero"), *(art or [])] if n not in pictures]
-    for field in ("rows", "items", "lines"):
-        for entry in scene.get(field) or []:
-            if isinstance(entry, dict):
-                wanted += [n for n in (entry.get("icon"), entry.get("left_icon")) if n not in pictures]
     errors = []
-    for icon in wanted:
-        if icon is None:
-            continue
-        if not isinstance(icon, str) or not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", icon):
+    for icon in drawn_names(scene):
+        if not isinstance(icon, str) or not re.fullmatch(KEBAB, icon):
             errors.append(f"{name}: icon {icon!r} must be a kebab-case Phosphor name, such as hands-praying.")
-        elif known is not None and icon not in known:
+        elif known is not None and icon not in known and icon not in drawn:
             near = sorted(k for k in known if icon.split("-")[0] in k)[:6]
             hint = f" Close ones: {', '.join(near)}." if near else ""
             errors.append(f"{name}: there is no icon called {icon!r}.{hint}")
     return errors
 
 
-def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
-    """(errors, warnings) for a storyboard against its clip. A storyboard with errors can't be rendered."""
+def check_storyboard(
+    board: object,
+    clip: dict,
+    motions: dict[str, Path] | None = None,
+    pauses: list[tuple[float, float]] | None = None,
+) -> tuple[list[str], list[str]]:
+    """(errors, warnings) for a storyboard against its clip. A storyboard with errors can't be rendered. `motions` is
+    where the moving pictures it can name are (see motion_files). `pauses` are his long pauses in the clip (see
+    clip_pauses); with them, timing is judged by when he actually talks."""
     errors: list[str] = []
     warnings: list[str] = []
     scenes = board.get("scenes") if isinstance(board, dict) else None
@@ -700,7 +985,8 @@ def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
         errors.append(f"The storyboard needs a style: one of {', '.join(STYLES)}.")
     known = icon_names()
     pictures, picture_errors = _check_pictures(board.get("pictures"))
-    errors += picture_errors
+    moving, motion_errors = _check_motions(board.get("motions"), board.get("pictures"), motions or {})
+    errors += picture_errors + motion_errors
     used: set[str] = set()
     expected = 0.0
     previous = None
@@ -732,22 +1018,25 @@ def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
         elif layout == "split" and not clip.get("has_video"):
             errors.append(f"{name}: this talk has no video, so a split scene can't be shown.")
         hold = HOLD_SECONDS.get("speaker" if kind == "speaker" else layout, HOLD_SECONDS["full"])
-        if number == 1 and kind == "hook":
+        opening = number == 1 and kind == "hook"
+        if opening:
             hold = HOLD_SECONDS["hook"]
         elif kind == "picture":
             hold = HOLD_SECONDS["picture"]
-        if end - begin > hold:
+        length = end - begin
+        # the opening hook must land at once, so it keeps the clock; every other limit counts the time he talks
+        talking = length - (paused_for(pauses, begin, end) if pauses is not None and not opening else 0.0)
+        if talking > hold:
             advice = "Cut to a graphic or a split scene." if kind == "speaker" else "Split it, or cut to the speaker."
-            warnings.append(f"{name} stays up for {end - begin:.0f}s; keep it under {hold:g}s. {advice}")
+            said = f"{length:.0f}s"
+            if f"{talking:.0f}" != f"{length:.0f}":
+                said += f", {talking:.0f}s of it while he speaks"
+            warnings.append(f"{name} stays up for {said}; keep it under {hold:g}s. {advice}")
         if kind == previous and kind != "speaker":
             warnings.append(f"{name} repeats the scene type before it.")
         expected, previous = end, kind
-        errors += _check_icons(scene, name, known, pictures)
-        named = [scene.get("hero"), *(scene.get("art") or [])]
-        for entry in scene.get("rows") or []:
-            if isinstance(entry, dict):
-                named += [entry.get("icon"), entry.get("left_icon")]
-        used.update(n for n in named if isinstance(n, str))
+        errors += _check_icons(scene, name, known, pictures | moving)
+        used.update(n for n in drawn_names(scene) if isinstance(n, str))
         for field, limit in spec["required"].items():
             value = scene.get(field)
             if not isinstance(value, str) or not value.strip():
@@ -778,6 +1067,11 @@ def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
         words = str(scene.get("headline") or scene.get("text") or "").casefold()
         if not isinstance(emphasis, list) or any(str(e).casefold() not in words for e in emphasis):
             errors.append(f"{name}: every emphasis word must appear in its text.")
+        if kind == "quote" and any(mark in str(scene.get("text") or "") for mark in '"“”'):
+            warnings.append(
+                f"{name}: the card draws its own big quote mark, so its text needs none of its own. Put only the "
+                "spoken words in it, without narration such as 'she said:'."
+            )
     if scenes and isinstance(scenes[-1], dict) and abs(expected - clip["duration"]) > 0.05:
         errors.append(f"The last scene ends at {expected}, but the clip is {clip['duration']} seconds long.")
     for join in clip.get("joins", []):
@@ -796,26 +1090,178 @@ def check_storyboard(board: object, clip: dict) -> tuple[list[str], list[str]]:
     for number, scene in enumerate(scenes, 1):
         rows = scene.get("rows") if isinstance(scene, dict) else None
         marks = [r.get(f) for r in rows or [] if isinstance(r, dict) for f in ("left_icon", "icon") if r.get(f)]
-        if marks and 0 < sum(m in pictures for m in marks) < len(marks):
-            warnings.append(f"Scene {number} mixes pictures and icons in one table; use one kind so the rows match.")
-    for unused in sorted(pictures - used):
-        warnings.append(f"The picture {unused!r} isn't used by any scene.")
+        kinds = {"pictures" if m in pictures else "motions" if m in moving else "icons" for m in marks}
+        if len(kinds) > 1:
+            mixed = " and ".join(sorted(kinds, reverse=True))
+            warnings.append(f"Scene {number} mixes {mixed} in one table; use one kind so the rows match.")
+    for kind, names in (("picture", pictures), ("motion", moving)):
+        for unused in sorted(names - used):
+            warnings.append(f"The {kind} {unused!r} isn't used by any scene.")
+    if marked := sorted(n for n in pictures if picture_specs(board)[n].get("complex")):
+        warnings.append(
+            f"Marked complex, so made with the Pro model at about four times the price: {', '.join(marked)}. Keep it for "
+            "pictures the cheap model can't draw."
+        )
     errors += _check_post(board.get("post"), clip)
+
+    def well_formed(scene: object) -> bool:
+        if not isinstance(scene, dict) or scene.get("type") not in SCENES:
+            return False
+        if scene["type"] != "speaker" and scene.get("layout", "full") not in LAYOUTS:
+            return False
+        return all(isinstance(scene.get(field), (int, float)) for field in ("from", "to"))
+
+    if all(well_formed(scene) for scene in scenes):
+        warnings += layout_warnings(scenes, clip, pauses)
     return errors, warnings
 
 
+LAYOUT_NAMES = {"speaker": "the speaker full screen", "split": "the split", "full": "a full-screen graphic"}
+
+
+def layout_holds(scenes: list[dict], clip: dict) -> list[dict]:
+    """Scenes in a row with the same layout, as one hold each: the video stays where it is and only the graphic
+    changes, so that reads as calm, not as a jump. The opening hook, a full graphic covering a join and the end card
+    are exempt from the hold rules."""
+    holds: list[dict] = []
+    for number, scene in enumerate(scenes, 1):
+        layout = "speaker" if scene["type"] == "speaker" else scene.get("layout", "full")
+        if holds and holds[-1]["layout"] == layout:
+            holds[-1]["to"] = scene["to"]
+        else:
+            holds.append(
+                {"layout": layout, "from": scene["from"], "to": scene["to"], "number": number, "kind": scene["type"]}
+            )
+            holds[-1]["scenes"] = []
+        holds[-1]["last"] = scene["type"]
+        holds[-1]["scenes"].append((number, scene))
+    joins = clip.get("joins", [])
+    for index, hold in enumerate(holds):
+        hold["exempt"] = (
+            (index == 0 and hold["kind"] == "hook")
+            or (hold["layout"] == "full" and any(hold["from"] <= join <= hold["to"] for join in joins))
+            or (index == len(holds) - 1 and hold["last"] == "end")
+        )
+    return holds
+
+
+def layout_warnings(scenes: list[dict], clip: dict, pauses: list[tuple[float, float]] | None = None) -> list[str]:
+    """Warnings for layouts that change too soon or too often. With his long pauses, also for a hold he barely speaks
+    in, and for a full graphic held still through a long pause."""
+    holds = layout_holds(scenes, clip)
+    floor = MIN_LAYOUT_SECONDS.get(clip.get("format"), MIN_LAYOUT_SECONDS["short"])
+    warnings = []
+    for index, hold in enumerate(holds):
+        if pauses is not None and hold["layout"] == "full":
+            warnings += still_through_pauses(hold["scenes"], pauses, clip.get("joins", []), len(scenes))
+        if hold["exempt"]:
+            continue
+        length = hold["to"] - hold["from"]
+        if length < floor:
+            flip = 0 < index < len(holds) - 1 and holds[index - 1]["layout"] == holds[index + 1]["layout"]
+            advice = (
+                f"It cuts away from {LAYOUT_NAMES[holds[index - 1]['layout']]} and straight back, which reads as a jump."
+                if flip
+                else "Join it to the layout beside it."
+            )
+            warnings.append(
+                f"Scene {hold['number']}: {LAYOUT_NAMES[hold['layout']]} holds only {length:.1f}s before the layout "
+                f"changes; hold each layout at least {floor:g}s. {advice} Keep the layout across the beat, such as "
+                "staying in split and changing only the graphic for a punchline."
+            )
+        elif pauses is not None:
+            talking = length - paused_for(pauses, hold["from"], hold["to"])
+            if talking < floor * SILENT_HOLD_SHARE:
+                gaps = ", ".join(
+                    f"{max(low, hold['from']):.1f}-{min(high, hold['to']):.1f}s"
+                    for low, high in pauses
+                    if high > hold["from"] and low < hold["to"]
+                )
+                warnings.append(
+                    f"Scene {hold['number']}: {LAYOUT_NAMES[hold['layout']]} is up {length:.1f}s but he speaks for only "
+                    f"{talking:.1f}s of it; he pauses at {gaps}. By his speech it is a short cut, ending as he starts "
+                    "or stops. Hold it on into what he says next, or keep the layout beside it through his pause."
+                )
+    minutes = clip["duration"] / 60
+    changes = len(holds) - 1
+    if minutes >= 0.5 and changes / minutes > MAX_LAYOUT_CHANGES_A_MINUTE:
+        warnings.append(
+            f"The layout changes {changes} times in {clip['duration']:.0f}s, {changes / minutes:.1f} a minute; aim for "
+            f"about six and no more than {MAX_LAYOUT_CHANGES_A_MINUTE}. Plan fewer, longer holds."
+        )
+    return warnings
+
+
+def still_through_pauses(
+    scenes: list[tuple[int, dict]], pauses: list[tuple[float, float]], joins: list[float], last: int
+) -> list[str]:
+    """Full graphics, given as (number, scene), that stay still through a long pause. His pause is part of his
+    delivery, and a still card hides it. A row or chip appearing inside the pause breaks it into still stretches. The
+    opening hook, a graphic covering a join and the end card (scene `last`) must stay full screen, so they may."""
+    found = []
+    for number, scene in scenes:
+        if (
+            (number == 1 and scene["type"] == "hook")
+            or (number == last and scene["type"] == "end")
+            or any(scene["from"] <= join <= scene["to"] for join in joins)
+        ):
+            continue
+        shown = [
+            entry.get("at")
+            for field in ("rows", "items", "lines", "chips")
+            for entry in scene.get(field) or []
+            if isinstance(entry, dict) and isinstance(entry.get("at"), (int, float))
+        ]
+        for low, high in pauses:
+            low, high = max(low, scene["from"]), min(high, scene["to"])
+            if high - low < STILL_PAUSE_SECONDS:
+                continue
+            marks = [low] + sorted(at for at in shown if low < at < high) + [high]
+            still = max(after - before for before, after in zip(marks, marks[1:]))
+            if still < STILL_PAUSE_SECONDS:
+                continue
+            found.append(
+                f"Scene {number} ({scene['type']}) stays up through a {high - low:.1f}s pause ({low:.1f}-{high:.1f}s) "
+                f"with nothing new on screen for {still:.1f}s. His pause carries the moment: show him for it, with "
+                "the graphic in split, or cut to him."
+            )
+    return found
+
+
+def picture_specs(board: dict) -> dict[str, dict]:
+    """The storyboard's pictures as {name: {"description": ..., "complex": why, when marked}}. A plain description is
+    an ordinary picture."""
+    return {
+        name: value if isinstance(value, dict) else {"description": value}
+        for name, value in (board.get("pictures") or {}).items()
+    }
+
+
 def _check_pictures(pictures: object) -> tuple[set[str], list[str]]:
-    """The storyboard's generated pictures: {name: description}. Returns the valid names and any errors."""
+    """The storyboard's generated pictures: {name: description}, or {name: {description, complex}} for one that needs
+    the Pro model. Returns the valid names and any errors."""
     if pictures is None:
         return set(), []
     if not isinstance(pictures, dict):
         return set(), ["pictures must be an object of name: description."]
     errors, names = [], set()
     low, high = PICTURE_DESCRIPTION
-    for key, text in pictures.items():
-        if not re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", key):
+    for key, value in pictures.items():
+        if not re.fullmatch(KEBAB, key):
             errors.append(f"Picture name {key!r} must be kebab-case, such as gold-chain.")
             continue
+        text = value
+        if isinstance(value, dict):
+            text, why = value.get("description"), value.get("complex")
+            if set(value) != {"description", "complex"} or not isinstance(why, str):
+                errors.append(f"Picture {key!r} takes a description and complex (why it needs the Pro model), no more.")
+                continue
+            if not COMPLEX_REASON[0] <= len(why.strip()) <= COMPLEX_REASON[1]:
+                errors.append(
+                    f"Picture {key!r}: say in complex why it needs the Pro model, in {COMPLEX_REASON[0]} to "
+                    f"{COMPLEX_REASON[1]} characters."
+                )
+                continue
         if not isinstance(text, str) or not low <= len(text.strip()) <= high:
             errors.append(f"Picture {key!r} needs a description of {low} to {high} characters.")
             continue
@@ -920,7 +1366,14 @@ def read_json(path: Path):
 
 
 def write_json(path: Path, data) -> None:
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_whole(path, (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+
+def write_whole(path: Path, data: bytes) -> None:
+    """Write a file all at once, so a run that stops half way never leaves half a file."""
+    part = path.with_name(path.name + ".part")
+    part.write_bytes(data)
+    part.replace(path)
 
 
 def cmd_new(args) -> None:
@@ -1110,7 +1563,7 @@ def cmd_prepare(args) -> None:
 
 SCALE = "scale='if(gt(ih,1080),-2,iw)':'if(gt(ih,1080),1080,ih)',fps=30,format=yuv420p"
 LOUDNESS = "loudnorm=I=-14:TP=-1.5:LRA=11"
-EDGE_FADE = 0.03  # seconds of fade at each join, so the sound doesn't click
+JOIN_CROSSFADE_SECONDS = 0.2  # the sound either side of a join blends over this long, so the room tone doesn't jump
 LONG_PAUSE_SECONDS = 5.0  # a silence this long inside a clip (a drink of water, a break) is cut out
 PAUSE_KEPT_SECONDS = 0.5  # of such a pause, this much stays on each side
 
@@ -1123,19 +1576,27 @@ def _inputs(path: Path, segments: list[dict]) -> list[str]:
 
 
 def audio_command(media: Path, segments: list[dict], output: Path) -> list[str]:
-    """ffmpeg command for a clip's sound: its pieces joined with tiny fades, then evened out in loudness."""
-    head = ["ffmpeg", "-y", "-hide_banner", *_inputs(media, segments), "-vn"]
+    """ffmpeg command for a clip's sound: its pieces blended into each other at each join, then evened out in loudness.
+    Each piece reaches half a crossfade further into the pause on its joined sides, so the blend is centred on the join
+    and the sound stays exactly as long as the picture, in sync on both sides of it."""
     tail = ["-ar", "48000", "-c:a", "aac", "-b:a", "192k", str(output)]
     if len(segments) == 1:
-        return head + ["-af", LOUDNESS] + tail
-    parts = []
-    for index, segment in enumerate(segments):
-        length = segment["end"] - segment["start"]
-        parts.append(
-            f"[{index}:a]afade=t=in:d={EDGE_FADE},afade=t=out:st={length - EDGE_FADE:.3f}:d={EDGE_FADE}[a{index}]"
-        )
-    joined = "".join(f"[a{index}]" for index in range(len(segments)))
-    graph = ";".join(parts) + f";{joined}concat=n={len(segments)}:v=0:a=1,{LOUDNESS}[out]"
+        return ["ffmpeg", "-y", "-hide_banner", *_inputs(media, segments), "-vn", "-af", LOUDNESS] + tail
+    half, last = JOIN_CROSSFADE_SECONDS / 2, len(segments) - 1
+    stretched = [
+        {
+            **segment,
+            "start": round(segment["start"] - (half if index > 0 else 0.0), 3),
+            "end": round(segment["end"] + (half if index < last else 0.0), 3),
+        }
+        for index, segment in enumerate(segments)
+    ]
+    parts, previous = [], "0:a"
+    for index in range(1, len(segments)):
+        parts.append(f"[{previous}][{index}:a]acrossfade=d={JOIN_CROSSFADE_SECONDS}:c1=qsin:c2=qsin[x{index}]")
+        previous = f"x{index}"
+    graph = ";".join(parts) + f";[{previous}]{LOUDNESS}[out]"
+    head = ["ffmpeg", "-y", "-hide_banner", *_inputs(media, stretched), "-vn"]
     return head + ["-filter_complex", graph, "-map", "[out]"] + tail
 
 
@@ -1155,13 +1616,20 @@ def load_board(folder: Path, number: int) -> tuple[Path, dict, dict, list[str]]:
     target = clip_folder(folder, number)
     clip = read_json(target / "clip.json")
     board = read_json(target / "storyboard.json")
-    errors, warnings = check_storyboard(board, clip)
+    errors, warnings = check_storyboard(board, clip, motion_files(folder), clip_pauses(target, clip["duration"]))
     if errors:
         raise StudioError("The storyboard isn't ready:\n  " + "\n  ".join(errors))
     return target, clip, board, warnings
 
 
-def write_props(target: Path, clip: dict, board: dict) -> Path:
+def clip_word_times(target: Path) -> list[dict] | None:
+    """The clip's words with the moment each is said, when prepare has written them."""
+    path = target / "words.json"
+    return read_json(path) if path.exists() else None
+
+
+def write_props(folder: Path, target: Path, clip: dict, board: dict) -> Path:
+    files = motion_files(folder)
     props = {
         "format": clip["format"],
         "fps": FPS,
@@ -1170,8 +1638,10 @@ def write_props(target: Path, clip: dict, board: dict) -> Path:
         "hasVideo": clip["has_video"],
         "style": board["style"],
         "scenes": board["scenes"],
-        "captions": read_json(target / "captions.json"),
+        "captions": shown_captions(board["scenes"], read_json(target / "captions.json"), clip_word_times(target)),
         "pictures": sorted(board.get("pictures") or {}),
+        "motions": {name: read_motion(files[name]) for name in sorted(set(board.get("motions") or []))},
+        "joins": clip.get("joins") or [],
     }
     missing = [n for n in props["pictures"] if not (target / "public" / "pictures" / f"{n}.png").exists()]
     if missing:
@@ -1179,6 +1649,143 @@ def write_props(target: Path, clip: dict, board: dict) -> Path:
     path = target / "props.json"
     write_json(path, props)
     return path
+
+
+# ---- Which captions show -----------------------------------------------------------------------------------------
+
+CAPTION_FLASH_SECONDS = 1.0  # a caption that would show for less than this around a graphic repeating it is dropped
+CAPTION_SMALL_WORDS = frozenset(
+    "the and but for not you your are was were has had his her its our their this that with from into than then they "
+    "them what when who how why all any can will just".split()
+)
+NUMBER_WORDS = {
+    word: str(number)
+    for number, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+        "seventeen eighteen nineteen twenty".split()
+    )
+} | {"thirty": "30", "forty": "40", "fifty": "50", "hundred": "100", "thousand": "1000", "half": "½"}
+
+
+def caption_tokens(text: str) -> list[str]:
+    """The words of a caption or a graphic, compared as a viewer reads them: case and punctuation aside, and numbers
+    the same whether spelled out or written ("two and a half" and "2½" share 2 and ½)."""
+    text = re.sub(r"(\d)\.5\b", r"\1 ½", text.lower())
+    text = re.sub(r"(\d)½", r"\1 ½", text)
+    return [NUMBER_WORDS.get(word, word) for word in re.sub(r"[^\w\s'’-]|_", " ", text).split()]
+
+
+def _meaningful(word: str) -> bool:
+    return word.isdigit() or word == "½" or (len(word) > 2 and word not in CAPTION_SMALL_WORDS)
+
+
+def _graphic_words(scene: dict) -> set[str]:
+    """Every word a graphic shows."""
+    parts = [str(scene.get(field) or "") for field in ("headline", "text", "title", "sub", "kicker", "stamp")]
+    parts += [str(row.get(side) or "") for row in scene.get("rows") or [] for side in ("left", "right")]
+    parts += [str(item.get("text") or "") for field in ("items", "lines", "chips") for item in scene.get(field) or []]
+    return set(caption_tokens(" ".join(parts)))
+
+
+def _big_words(text: str) -> list[str]:
+    """The words that carry a line's meaning; all of them when it is only small words ("Who are you?")."""
+    words = caption_tokens(text)
+    return [word for word in words if _meaningful(word)] or words
+
+
+def _says(page_words: list[str], text: str) -> bool:
+    """Whether a caption says most of a line's big words."""
+    big, heard = _big_words(text), set(page_words)
+    return bool(big) and sum(word in heard for word in big) / len(big) >= 0.6
+
+
+def _sentence_pages(scene: dict, pages: list[dict], near: list[int]) -> set[int]:
+    """The pages that together say the graphic's sentence, when it runs over several of them. Each of the graphic's big
+    words is matched once, in the order he says them, so a later sentence reusing a word isn't caught."""
+    big = _big_words(str(scene.get("headline") or scene.get("text") or ""))
+    left: dict[str, int] = {}
+    for word in big:
+        left[word] = left.get(word, 0) + 1
+    credit: dict[int, int] = {}
+    for index in near:
+        for word in caption_tokens(pages[index]["text"]):
+            if left.get(word):
+                left[word] -= 1
+                credit[index] = credit.get(index, 0) + 1
+    if not big or sum(credit.values()) / len(big) < 0.6:
+        return set()
+    return {
+        index
+        for index, count in credit.items()
+        if count >= 2 or count == sum(_meaningful(w) for w in caption_tokens(pages[index]["text"]))
+    }
+
+
+def _said_between(words: list[dict], begin: float, end: float) -> str:
+    """The words said from begin until end, with a quote mark dropped when its partner is outside the piece."""
+    text = " ".join(str(w["text"]) for w in words if begin - 0.01 <= w["at"] < end)
+    if text.count('"') % 2:
+        text = text.replace('"', "")
+    if text.count("“") != text.count("”"):
+        text = text.replace("“", "").replace("”", "")
+    return text.strip()
+
+
+def shown_captions(scenes: list[dict], pages: list[dict], words: list[dict] | None = None) -> list[dict]:
+    """The caption pages as they show under the storyboard's graphics. A caption steps aside while the graphic on
+    screen shows the same words: when most of the caption is on the graphic, when the caption says the graphic's big
+    words (on one page or over several), or when a chip that is up says what the caption says. Never during a speaker
+    scene, and always during a scene set to show no captions. What is left of a page beside such a graphic shows only
+    if it lasts long enough to read, so nothing flashes up for half a second, and, given the clip's word times, it
+    shows only the words said while it is up ("Then the girl said," and then the card with her words)."""
+    graphics = [s for s in scenes if s.get("type") != "speaker"]
+    near = {
+        id(scene): [i for i, p in enumerate(pages) if p["from"] < scene["to"] and p["to"] > scene["from"]]
+        for scene in graphics
+    }
+    sentences = {id(scene): _sentence_pages(scene, pages, near[id(scene)]) for scene in graphics}
+    pieces = []
+    for index, page in enumerate(pages):
+        said = caption_tokens(page["text"])
+        hidden: list[tuple[float, float]] = []
+        for scene in graphics:
+            low, high = max(page["from"], scene["from"]), min(page["to"], scene["to"])
+            if low >= high:
+                continue
+            on_graphic = _graphic_words(scene)
+            if (
+                scene.get("captions") is False
+                or (said and sum(word in on_graphic for word in said) / len(said) >= 0.75)
+                or _says(said, str(scene.get("headline") or scene.get("text") or ""))
+                or (scene.get("type") == "picture" and _says(said, str(scene.get("title") or "")))
+                or index in sentences[id(scene)]
+            ):
+                hidden.append((low, high))
+                continue
+            # a chip, a story line or a list item says it from the moment it is up
+            for item in [*(scene.get("chips") or []), *(scene.get("lines") or []), *(scene.get("items") or [])]:
+                if not isinstance(item, dict):
+                    continue
+                up = max(low, item.get("at", low))
+                if up < high and _says(said, str(item.get("text") or "")):
+                    hidden.append((up, high))
+        at, visible = page["from"], []
+        for low, high in sorted(hidden):
+            if low > at:
+                visible.append((at, low))
+            at = max(at, high)
+        if at < page["to"]:
+            visible.append((at, page["to"]))
+        if not hidden:
+            pieces.append(page)
+            continue
+        for low, high in visible:
+            if high - low < CAPTION_FLASH_SECONDS:
+                continue
+            text = _said_between(words, low, high) if words else page["text"]
+            if text:
+                pieces.append({**page, "text": text, "from": round(low, 3), "to": round(high, 3)})
+    return pieces
 
 
 def remotion(command: list[str]) -> None:
@@ -1191,6 +1798,7 @@ def remotion(command: list[str]) -> None:
 
 GRAPHIC_LEAD_SECONDS = 0.15  # a graphic appears this much before its first word, as he starts to say it
 EARLY_GRAPHIC_SECONDS = 1.0  # the check warns when a graphic is up this long before its words are said
+JOIN_COVER_SECONDS = 0.5  # a graphic covering a join comes up at least this long before it, so the cut is blurred away
 
 
 def _tokens(text: str) -> list[str]:
@@ -1222,10 +1830,14 @@ def spoken_at(phrase: str, words: list[dict], low: float, high: float, near: flo
     return min((when for score, when in found if score >= best - 1e-9), key=lambda when: abs(when - (near or low)))
 
 
-def align_graphics(board: dict, words: list[dict], duration: float) -> list[str]:
+def align_graphics(
+    board: dict, words: list[dict], duration: float, joins: list[float] = (), min_hold: float = 4.0
+) -> list[str]:
     """Move each graphic to start as he says its words, and each table row, list item or story line to appear as it
-    is said. A graphic moved later leaves its old start to the speaker, so the graphic before it doesn't overstay.
-    Returns what moved."""
+    is said. A graphic moved later leaves its old start to the speaker when that is long enough to be a layout of its
+    own (`min_hold`), so the graphic before it doesn't overstay; a shorter gap stays with the scene before, because a
+    cut to him for a second or two and straight back reads as a jump. A full-screen graphic covering a join (`joins`)
+    never moves past it, or the jump in his video would show. Returns what moved."""
     scenes, moved = board["scenes"], []
     index = 1
     while index < len(scenes):
@@ -1234,6 +1846,10 @@ def align_graphics(board: dict, words: list[dict], duration: float) -> list[str]
             said = spoken_at(scene_phrase(scene), words, scene["from"] - 8, scene["to"] + 4, scene["from"])
             if said is not None:
                 target = max(round(said - GRAPHIC_LEAD_SECONDS, 2), before["from"] + MIN_SCENE_SECONDS)
+                if scene.get("layout", "full") == "full":
+                    covered = [j for j in joins if scene["from"] <= j < target + JOIN_COVER_SECONDS]
+                    if covered:
+                        target = min(target, max(scene["from"], round(min(covered) - JOIN_COVER_SECONDS, 2)))
                 after = scenes[index + 1] if index + 1 < len(scenes) else None
                 # moving later, the graphic keeps its length: the speaker after it gives up the time
                 stretch = target > scene["from"] and after is not None and after["type"] == "speaker"
@@ -1246,7 +1862,7 @@ def align_graphics(board: dict, words: list[dict], duration: float) -> list[str]
                     later = target - scene["from"]
                     if stretch:
                         scene["to"] = after["from"] = round(min(scene["to"] + later, end), 2)
-                    if later >= MIN_SCENE_SECONDS and before["type"] != "speaker":
+                    if later >= max(min_hold, MIN_SCENE_SECONDS) and before["type"] != "speaker":
                         scenes.insert(index, {"type": "speaker", "from": scene["from"], "to": target})
                         index += 1
                     else:
@@ -1288,7 +1904,8 @@ def cmd_align(args) -> None:
         clip, board = read_json(target / "clip.json"), read_json(target / "storyboard.json")
         if not (target / "words.json").exists():
             raise StudioError(f"Clip {number} has no words.json yet. Run prepare again.")
-        moved = align_graphics(board, read_json(target / "words.json"), clip["duration"])
+        hold = MIN_LAYOUT_SECONDS.get(clip["format"], MIN_LAYOUT_SECONDS["short"])
+        moved = align_graphics(board, read_json(target / "words.json"), clip["duration"], clip.get("joins", []), hold)
         write_json(target / "storyboard.json", board)
         print(f"Clip {number}: {len(moved)} graphic{'s' if len(moved) != 1 else ''} moved to their words")
         for line in moved:
@@ -1317,7 +1934,7 @@ def cmd_preview(args) -> None:
     target, clip, board, warnings = load_board(folder, args.number)
     for warning in warnings:
         print(f"Warning: {warning}")
-    props = write_props(target, clip, board)
+    props = write_props(folder, target, clip, board)
     frames_dir = target / "preview"
     shutil.rmtree(frames_dir, ignore_errors=True)
     frames_dir.mkdir()
@@ -1351,6 +1968,7 @@ def gemini_key() -> str:
 
 
 def _gemini(path: str, key: str, body: dict | None = None) -> dict:
+    import http.client
     import urllib.error
     import urllib.request
 
@@ -1363,30 +1981,30 @@ def _gemini(path: str, key: str, body: dict | None = None) -> dict:
         with urllib.request.urlopen(request, timeout=180) as response:
             return json.loads(response.read())
     except urllib.error.HTTPError as error:
-        detail = error.read().decode(errors="replace")[:400]
+        with error:
+            detail = error.read().decode(errors="replace")[:400]
         raise StudioError(f"Gemini said {error.code}: {detail}") from None
+    except (OSError, http.client.HTTPException, ValueError) as error:
+        raise StudioError(f"No usable reply from Gemini: {error}") from None
 
 
-def image_model(key: str) -> str:
-    """STUDIO_IMAGE_MODEL, or the newest Gemini image model this key can use (a pro one first)."""
-    if os.environ.get("STUDIO_IMAGE_MODEL"):
-        return os.environ["STUDIO_IMAGE_MODEL"]
-    models = _gemini("models?pageSize=1000", key).get("models", [])
-    usable = [
+def image_models(key: str) -> dict[str, str | None]:
+    """The models this key can use: the cheap one that makes every picture (STUDIO_IMAGE_MODEL, or the first of
+    CHEAP_IMAGE_MODELS) and the Pro one (None without it). With no cheap one it stops: Pro is never the everyday model."""
+    usable = {
         m["name"].removeprefix("models/")
-        for m in models
-        if "image" in m["name"]
-        and "imagen" not in m["name"]
-        and "generateContent" in m.get("supportedGenerationMethods", [])
-    ]
-    if not usable:
-        raise StudioError("This Gemini key has no image model. Set STUDIO_IMAGE_MODEL to one that it can use.")
-
-    def rank(name: str):
-        version = [int(n) for n in re.findall(r"\d+", name.split("-image")[0])[:2]]
-        return ("pro" in name, version, "preview" not in name)
-
-    return max(usable, key=rank)
+        for m in _gemini("models?pageSize=1000", key).get("models", [])
+        if "generateContent" in m.get("supportedGenerationMethods", [])
+    }
+    cheap = os.environ.get("STUDIO_IMAGE_MODEL") or next((m for m in CHEAP_IMAGE_MODELS if m in usable), None)
+    if not cheap:
+        raise StudioError(
+            f"This Gemini key has none of the cheap image models ({', '.join(CHEAP_IMAGE_MODELS)}). Set "
+            "STUDIO_IMAGE_MODEL to another cheap one that it can use."
+        )
+    if cheap in PRO_IMAGE_MODELS or "pro" in cheap.split("-"):
+        raise StudioError(f"STUDIO_IMAGE_MODEL is {cheap}, a Pro model. It makes every picture, so set a cheap one.")
+    return {"cheap": cheap, "pro": next((m for m in PRO_IMAGE_MODELS if m in usable), None)}
 
 
 def picture_prompt(description: str, style: str) -> str:
@@ -1482,25 +2100,22 @@ def generate_picture(description: str, style: str, key: str, model: str) -> byte
             "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "1:1"}},
         },
     )
-    for candidate in reply.get("candidates", []):
-        for part in candidate.get("content", {}).get("parts", []):
+    for candidate in reply.get("candidates") or []:
+        for part in (candidate.get("content") or {}).get("parts") or []:
             data = (part.get("inlineData") or part.get("inline_data") or {}).get("data")
             if data:
                 return base64.b64decode(data)
     reason = (reply.get("candidates") or [{}])[0].get("finishReason") or reply.get("promptFeedback")
-    raise StudioError(f"Gemini returned no image ({reason}).")
+    raise NoPicture(f"Gemini returned no image ({reason}).")
 
 
 def picture_uses(board: dict, captions: list[dict]) -> dict[str, list[str]]:
     """For each picture: where it appears ("0:12 punch, on screen: ...") and what is said there."""
     uses: dict[str, list[str]] = {name: [] for name in board.get("pictures") or {}}
     for scene in board["scenes"]:
-        named = [scene.get("hero"), *(scene.get("art") or [])]
-        for row in scene.get("rows") or []:
-            named += [row.get("left_icon"), row.get("icon")]
         shown = scene.get("headline") or scene.get("text") or scene.get("title") or ""
         said = " ".join(c["text"] for c in captions if c["to"] > scene["from"] and c["from"] < scene["to"])
-        for name in dict.fromkeys(n for n in named if n in uses):
+        for name in dict.fromkeys(n for n in drawn_names(scene) if n in uses):
             line = f"{fmt(scene['from'])} {scene['type']}"
             if shown:
                 line += f", on screen: {shown}"
@@ -1522,8 +2137,8 @@ def picture_sheet(board: dict, captions: list[dict], folder: Path, output: Path)
     ink, soft = "#2a2218", "#6b5f4e"
     title, body = ImageFont.load_default(size=34), ImageFont.load_default(size=23)
     rows = []
-    for name, description in (board.get("pictures") or {}).items():
-        lines = textwrap.wrap(description, 80) + [""]
+    for name, spec in picture_specs(board).items():
+        lines = textwrap.wrap(spec["description"], 80) + [""]
         uses[name] = [
             u.replace("\u2014", " - ").replace("\u2013", " - ") for u in uses[name]
         ]  # the sheet's font has no dashes
@@ -1549,40 +2164,166 @@ def picture_sheet(board: dict, captions: list[dict], folder: Path, output: Path)
     sheet.save(output, quality=88)
 
 
+def make_picture(
+    spec: dict, style: str, key: str, models: dict, *, pro: bool, fallbacks: int
+) -> tuple[bytes, str, str]:
+    """One picture: (its bytes, the model that made it, why it needed Pro). The cheap model gets two tries; only its
+    coming back with no picture at all moves this picture to Pro, and only while the run has `fallbacks` left. A network
+    or quota error stops the run instead."""
+    description, failure = spec["description"], None
+    if pro:
+        return generate_picture(description, style, key, models["pro"]), models["pro"], spec.get("complex") or ""
+    for _try in range(2):
+        try:
+            return generate_picture(description, style, key, models["cheap"]), models["cheap"], ""
+        except NoPicture as error:
+            failure = error
+    if not models["pro"]:
+        raise failure
+    if fallbacks < 1:
+        raise StudioError(
+            f"{models['cheap']} has returned no picture for more than {PRO_FALLBACKS} pictures in this run, so it may be "
+            f"down. Last one: {failure} Try again later; pictures already made are kept."
+        )
+    return generate_picture(description, style, key, models["pro"]), models["pro"], f"cheap model: {failure}"
+
+
+def log_picture(folder: Path, *parts: str) -> None:
+    """One line in the talk's pictures-log.md: date, clip, style, picture, new or redo, model, and why."""
+    path = folder / "pictures-log.md"
+    if not path.exists():
+        path.write_text(
+            "# Pictures log\n\nOne line per generated picture: date, clip, style, picture, new or redo, model, and why if "
+            "it was made again or needed the Pro model.\n\n",
+            encoding="utf-8",
+        )
+    with path.open("a", encoding="utf-8") as log:
+        log.write("- " + " · ".join(part for part in (date.today().isoformat(), *parts) if part) + "\n")
+
+
+def described_twice(folder: Path, boards: list) -> list[str]:
+    """Pictures that clips of one look describe differently. A look's pictures are kept once for the whole talk, by name,
+    so the two would replace each other on every run."""
+    asked = {(board["style"], name) for _n, _target, _clip, board, _w in boards for name in picture_specs(board)}
+    ways: dict[tuple[str, str], dict[str, list[str]]] = {}
+    for path in sorted((folder / "clips").glob("*/storyboard.json")):
+        try:
+            board = json.loads(path.read_text(encoding="utf-8"))
+            style, specs = board["style"], picture_specs(board)
+            prompts = {name: picture_prompt(spec["description"], style) for name, spec in specs.items()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue  # not finished yet: its own check says what is wrong with it
+        for name in prompts.keys() & {name for look, name in asked if look == style}:
+            ways.setdefault((style, name), {}).setdefault(prompts[name], []).append(path.parent.name.split("-")[0])
+    return [
+        f"{name} ({style}, clips {', '.join(sorted(clip for clips in found.values() for clip in clips))})"
+        for (style, name), found in sorted(ways.items())
+        if len(found) > 1
+    ]
+
+
+def plan_pictures(folder: Path, boards: list, redo: set[str], pro: set[str], why: str | None) -> dict:
+    """The pictures this run has to make, as {(style, name): (whether Pro makes it straight away, its spec)}. Everything
+    wrong with the request is refused here, before anything is paid for."""
+    asked = {name for _number, _target, _clip, board, _warnings in boards for name in picture_specs(board)}
+    if unknown := sorted((redo | pro) - asked):
+        raise StudioError(f"These storyboards have no picture called {', '.join(unknown)}.")
+    if pro and not why:
+        raise StudioError("--pro needs --why: say what the cheap model got wrong, for the log.")
+    if twice := described_twice(folder, boards):
+        raise StudioError(
+            "A look's pictures are shared by name across the talk, and these clips describe the same one differently: "
+            f"{'; '.join(twice)}. Use the same words in each, or another name."
+        )
+    jobs = {}
+    for _number, _target, _clip, board, _warnings in boards:
+        style = board["style"]
+        for name, spec in picture_specs(board).items():
+            store = folder / "pictures" / style
+            note = store / f"{name}.json"
+            known = read_json(note) if note.exists() else {}
+            same = known.get("prompt") == picture_prompt(spec["description"], style)
+            made = same and (store / f"{name}.raw.png").exists()
+            by_pro = made and known.get("model") in PRO_IMAGE_MODELS
+            if name in pro and spec.get("complex"):
+                raise StudioError(f"{name} is marked complex, so Pro makes it. Use --redo to make it again.")
+            if name in pro and not (same and known.get("cheap_tries")):
+                raise StudioError(
+                    f"The cheap model hasn't made {name} from this description yet. Make it first, reword the "
+                    "description if it comes out wrong, and ask for --pro only if it still does."
+                )
+            straight = name in pro or bool(spec.get("complex"))
+            if name in redo or not made or (straight and not by_pro):
+                before = jobs.get((style, name))  # two clips share it: the one marked complex says why
+                if before is None or (straight and not before[0]):
+                    jobs[style, name] = (straight, spec)
+    return jobs
+
+
+def keep_picture(store: Path, name: str, image: bytes, prompt: str, model: str, *, cheap_tried: bool) -> None:
+    """Keep a picture just made, with a note of its words, its model and how often the cheap one has tried those words."""
+    note = store / f"{name}.json"
+    known = read_json(note) if note.exists() else {}
+    tries = known.get("cheap_tries", 0) if known.get("prompt") == prompt else 0
+    write_whole(store / f"{name}.raw.png", image)
+    write_json(note, {"prompt": prompt, "model": model, "cheap_tries": tries + int(cheap_tried)})
+
+
 def cmd_pictures(args) -> None:
     """Make each clip's generated pictures with Gemini (once per talk and look), and a sheet to approve them by."""
     folder = talk_folder(args.talk)
-    key = model = None
-    for number in args.numbers:
-        target, _clip, board, _warnings = load_board(folder, number)
-        wanted = board.get("pictures") or {}
-        if not wanted:
-            print(f"Clip {number}: the storyboard asks for no pictures.")
-            continue
-        style = board["style"]
-        store = folder / "pictures" / style
-        store.mkdir(parents=True, exist_ok=True)
-        public = target / "public" / "pictures"
-        public.mkdir(parents=True, exist_ok=True)
-        for name, description in wanted.items():
-            png, raw, note = store / f"{name}.png", store / f"{name}.raw.png", store / f"{name}.json"
-            prompt = picture_prompt(description, style)
-            known = read_json(note) if note.exists() else {}
-            if raw.exists() and known.get("prompt") == prompt and name not in (args.redo or []):
-                print(f"  {name}: already made")
-            else:
-                if key is None:
-                    key = gemini_key()
-                    model = image_model(key)
-                    print(f"Making pictures with {model}")
-                print(f"  {name}: making")
-                raw.write_bytes(generate_picture(description, style, key, model))
-                write_json(note, {"prompt": prompt, "model": model})
-            key_out(raw.read_bytes()).save(png)  # cutting out is free, so redo it every time
-            shutil.copyfile(png, public / f"{name}.png")
-        sheet = target / "pictures.jpg"
-        picture_sheet(board, read_json(target / "captions.json"), store, sheet)
-        print(f"Clip {number}: look at {sheet}")
+    boards = [(number, *load_board(folder, number)) for number in args.numbers]
+    redo, pro = set(args.redo or []), set(args.pro or [])
+    jobs = plan_pictures(folder, boards, redo, pro, args.why)
+    key = models = None
+    if jobs:
+        key = gemini_key()
+        models = image_models(key)
+        hard = sorted({name for (_style, name), (straight, _spec) in jobs.items() if straight})
+        if hard and not models["pro"]:
+            raise StudioError(f"Pro has to make {', '.join(hard)}, and this Gemini key has no Pro model.")
+    done: list[tuple[str, str]] = []  # (model, name) of each picture made, for the summary
+    moved = 0  # pictures moved to Pro because the cheap model returned none
+    try:
+        for number, target, _clip, board, _warnings in boards:
+            style, wanted = board["style"], picture_specs(board)
+            if not wanted:
+                print(f"Clip {number}: the storyboard asks for no pictures.")
+                continue
+            store = folder / "pictures" / style
+            store.mkdir(parents=True, exist_ok=True)
+            public = target / "public" / "pictures"
+            public.mkdir(parents=True, exist_ok=True)
+            for name in wanted:
+                straight, spec = jobs.pop((style, name), (None, None))  # a picture two clips share is made once
+                if spec:
+                    print(f"  {name}: making")
+                    again = (store / f"{name}.json").exists()
+                    image, model, reason = make_picture(
+                        spec, style, key, models, pro=straight, fallbacks=PRO_FALLBACKS - moved
+                    )
+                    done.append((model, name))
+                    moved += model in PRO_IMAGE_MODELS and not straight
+                    why = "; ".join(part for part in (reason, args.why if again else None) if part)
+                    log_picture(folder, f"clip {number}", style, name, "redo" if again else "new", model, why)
+                    prompt = picture_prompt(spec["description"], style)
+                    keep_picture(store, name, image, prompt, model, cheap_tried=not straight)
+                    print(f"  {name}: made with {model}" + (f" ({why})" if why else ""))
+                else:
+                    print(f"  {name}: already made")
+                png = store / f"{name}.png"
+                # cutting out is free, so redo it every time
+                key_out((store / f"{name}.raw.png").read_bytes()).save(png)
+                shutil.copyfile(png, public / f"{name}.png")
+            sheet = target / "pictures.jpg"
+            picture_sheet(board, read_json(target / "captions.json"), store, sheet)
+            print(f"Clip {number}: look at {sheet}")
+    finally:
+        for model in sorted({model for model, _name in done}):
+            names = [name for made_by, name in done if made_by == model]
+            print(f"Made {len(names)} with {model}: {', '.join(names)}")
+        if done:
+            print(f"Logged in {folder / 'pictures-log.md'}")
 
 
 def cmd_render(args) -> None:
@@ -1592,7 +2333,7 @@ def cmd_render(args) -> None:
         target, clip, board, warnings = load_board(folder, number)
         for warning in warnings:
             print(f"Warning: {warning}")
-        props = write_props(target, clip, board)
+        props = write_props(folder, target, clip, board)
         title = board["post"]["youtube_title"]
         output = target / f"{safe_name(re.sub(r'#[^ #]+', '', title))}.mp4"  # no #Shorts in the file name
         remotion(
@@ -1670,7 +2411,19 @@ def main(argv: list[str] | None = None) -> int:
     add("align", cmd_align).add_argument("numbers", type=int, nargs="+")
     pictures = add("pictures", cmd_pictures)
     pictures.add_argument("numbers", type=int, nargs="+")
-    pictures.add_argument("--redo", nargs="+", metavar="NAME", help="Make these pictures again")
+    pictures.add_argument(
+        "--redo",
+        nargs="+",
+        metavar="NAME",
+        help="Make these pictures again, with the cheap model (Pro for one marked complex)",
+    )
+    pictures.add_argument(
+        "--pro",
+        nargs="+",
+        metavar="NAME",
+        help="Make these again with the Pro model, after the cheap one got them wrong",
+    )
+    pictures.add_argument("--why", help="What was wrong with the ones being made again, for the pictures log")
     add("preview", cmd_preview).add_argument("number", type=int)
     add("render", cmd_render).add_argument("numbers", type=int, nargs="+")
     add("status", cmd_status, talk=False)

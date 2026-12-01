@@ -1,7 +1,8 @@
 # Studio
 
 Turns a translated talk into finished videos for YouTube and Instagram, using Claude Code on your Claude subscription.
-There is no API key and no per-use cost. It runs on your own computer.
+It runs on your own computer. The only thing that costs anything is the clips' illustrations, which Gemini draws for a
+few pence each.
 
 ## Set up once
 
@@ -13,6 +14,14 @@ cd remotion && npm install
 
 Copy `rules/clip_rules.example.md` to `rules/clip_rules.md` and write your channel's rules. The first render downloads a
 browser for Remotion, which takes a few minutes.
+
+For the illustrations, keep a Gemini API key in the macOS Keychain, so that it is never in a file:
+
+```bash
+security add-generic-password -a "$USER" -s harisena-gemini -w
+```
+
+It asks for the key. On other systems, set `GEMINI_API_KEY` in the terminal instead.
 
 ## For each talk
 
@@ -35,16 +44,22 @@ talks/<YouTube title>/
   source/                       your files, renamed after the title
   lines.txt                     the talk, sentence by sentence, with times
   clips.md                      the list of clips to choose from
+  pictures/                     the illustrations, by look, shared by the clips
+  pictures-log.md               every illustration made, and which model made it
+  motions/                      Lottie files of the talk's own, if it has any
   clips/<number>-<clip title>/
     <title>.mp4                 the finished video
     post.md                     title, description and caption
     storyboard.json             the plan for the video
     preview/                    a frame of each scene
-remotion/                       the look of the videos: four styles in src/looks.ts, their backdrops in src/backdrops.tsx
+archive/                        earlier talks and their clips, kept as they were
+remotion/                       how the videos look: nine looks (src/looks.ts, src/manners/), and the moving pictures
+                                (src/motion.tsx, src/motions/)
 tools/studio.py                 names, limits, cuts, checks and rendering
+tools/motions.py                draws the moving pictures, as Lottie files
 ```
 
 Shorts and Reels are 1080x1920 and 0:30 to 3:00. Long clips are 1920x1080 and over 3:00, up to 10:00. The limits are
 checked by the tool as well as being given to Claude.
 
-Your talks, media and clip rules stay out of Git. `CLAUDE.md` holds the instructions Claude follows.
+Your talks, the archive, media and clip rules stay out of Git. `CLAUDE.md` holds the instructions Claude follows.

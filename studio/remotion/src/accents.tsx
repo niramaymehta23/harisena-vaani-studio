@@ -6,9 +6,10 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { rand } from "./backdrops";
+import { rand } from "./drawing";
 import type { Look } from "./looks";
-import { frameGeometry, useLook } from "./theme";
+import { useManner } from "./manners";
+import { frameGeometry, SHORTS_RAIL, useLook } from "./theme";
 
 // Collage accents: small abstract shapes — triangles, discs, zigzags, squiggles, halftone patches, tape — that pop in
 // around a graphic, float while it is up and pop out with it. Each scene gets its own set, placed in the frame's
@@ -55,10 +56,106 @@ const SLOTS = {
   ],
 };
 
+// In a Short, a shape that would sit under the platform's buttons moves up just clear of them, unless another shape
+// already sits near there; one in the bottom fifth, under the title, is left out.
+const clearOfButtons = (slots: number[][], vertical: boolean) =>
+  !vertical
+    ? slots
+    : slots.flatMap(([x, y], i) => {
+        if (y > SHORTS_RAIL.bottom) return [];
+        if (x <= SHORTS_RAIL.x || y <= SHORTS_RAIL.y) return [[x, y]];
+        const crowded = slots.some(
+          ([ox, oy], j) =>
+            j !== i &&
+            ox > SHORTS_RAIL.x &&
+            oy <= SHORTS_RAIL.y &&
+            SHORTS_RAIL.y - oy < 0.12,
+        );
+        return crowded ? [] : [[x, SHORTS_RAIL.y - 0.02]];
+      });
+
 const colours = (look: Look) =>
   look.name === "engraving"
     ? [look.ink, look.accent, look.ink, look.accent3]
-    : [look.accent, look.accent3, look.accent2, look.ink];
+    : look.name === "pixel"
+      ? [look.accent, look.accent3, look.accent2, "#9fd08a"]
+      : [look.accent, look.accent3, look.accent2, look.ink];
+
+// Whether a point (shares of the shape's square, 0 to 1) is inside a kind of shape, for drawing it in pixels.
+const inside = (kind: Kind, x: number, y: number) => {
+  const d = Math.hypot(x - 0.5, y - 0.5);
+  switch (kind) {
+    case "triangle":
+      return y > 0.12 && y < 0.9 && Math.abs(x - 0.5) <= (y - 0.12) * 0.55;
+    case "disc":
+      return d < 0.44;
+    case "ring":
+      return d < 0.46 && d > 0.24;
+    case "half":
+      return y < 0.72 && Math.hypot(x - 0.5, y - 0.72) < 0.46;
+    case "zigzag": {
+      const tri = 0.34 + 0.32 * Math.abs(((x * 3) % 1) * 2 - 1);
+      return Math.abs(y - tri) < 0.12;
+    }
+    case "squiggle":
+      return Math.abs(y - (0.5 + 0.24 * Math.sin(x * Math.PI * 2))) < 0.12;
+    case "plus":
+      return (
+        (Math.abs(x - 0.5) < 0.13 && Math.abs(y - 0.5) < 0.42) ||
+        (Math.abs(y - 0.5) < 0.13 && Math.abs(x - 0.5) < 0.42)
+      );
+    case "spark": // drawn as a plain diamond in pixels
+      return Math.abs(x - 0.5) + Math.abs(y - 0.5) < 0.44;
+    case "dots":
+      return d < 0.46;
+    case "tape":
+      return y > 0.34 && y < 0.66;
+  }
+};
+
+// A shape in the pixel look: the kind sampled on a grid of square blocks.
+const PixelShape: React.FC<{ kind: Kind; size: number; colour: string }> = ({
+  kind,
+  size,
+  colour,
+}) => {
+  const cells = kind === "tape" ? 12 : 8;
+  const b = size / cells;
+  const blocks: React.ReactNode[] = [];
+  for (let i = 0; i < cells; i++) {
+    for (let j = 0; j < cells; j++) {
+      const x = (i + 0.5) / cells;
+      const y = (j + 0.5) / cells;
+      if (!inside(kind, x, y)) continue;
+      if (kind === "dots" && (i + j) % 2) continue;
+      blocks.push(
+        <rect
+          key={`${i}-${j}`}
+          x={i * b}
+          y={j * b}
+          width={b + 0.5}
+          height={b + 0.5}
+          fill={colour}
+          opacity={kind === "tape" ? 0.8 : 1}
+        />,
+      );
+    }
+  }
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox={`0 0 ${size} ${size}`}
+      shapeRendering="crispEdges"
+      style={{
+        overflow: "visible",
+        filter: `drop-shadow(${b * 0.6}px ${b * 0.6}px 0 rgba(44,58,85,0.22))`,
+      }}
+    >
+      {blocks}
+    </svg>
+  );
+};
 
 const Shape: React.FC<{
   kind: Kind;
@@ -67,6 +164,9 @@ const Shape: React.FC<{
   look: Look;
   seed: number;
 }> = ({ kind, size, colour, look, seed }) => {
+  if (look.name === "pixel") {
+    return <PixelShape kind={kind} size={size} colour={colour} />;
+  }
   const line = look.name === "engraving";
   const stroke = size * 0.11;
   const paint = line
@@ -211,34 +311,54 @@ export const Accents: React.FC<{
   beat: number;
   frames: number;
   split: boolean;
-}> = ({ beat, frames, split }) => {
+  art?: boolean;
+}> = ({ beat, frames, split, art = false }) => {
   const look = useLook();
+  const own = useManner()?.accents;
   const frame = useCurrentFrame();
   const { width, height, fps } = useVideoConfig();
   const g = frameGeometry(width, height);
   const below = split && g.vertical ? (g.half.h + 30) / height : 0;
   const left = split && !g.vertical ? 0.53 : 0;
-  const slots = (g.vertical ? SLOTS.vertical : SLOTS.wide).filter(
-    ([x, y]) => y > below && x > left,
+  // A scene's sticker pictures reach up into the top margin, so with art the shapes keep to the sides and bottom:
+  // along the top they landed on the stickers.
+  // The pixel look's clouds fill the top margin, so its shapes keep off it too.
+  const top = (art && !split) || look.name === "pixel" ? 0.2 : 0;
+  const places = own ? own.slots : SLOTS;
+  const slots = clearOfButtons(
+    (g.vertical ? places.vertical : places.wide).filter(
+      ([x, y]) => y > below && y > top && x > left,
+    ),
+    g.vertical,
   );
   // A different handful of shapes, in different places, for every scene.
   const count = Math.min(slots.length, split ? 3 : 6);
   const order = slots
     .map((slot, i) => ({ slot, key: rand(beat * 17 + i * 3.3) }))
     .sort((a, b) => a.key - b.key)
-    .slice(0, count);
-  const palette = colours(look);
+    .slice(0, own ? slots.length : count);
+  const palette = own ? own.colours : colours(look);
   const leave = interpolate(frame, [frames - 6, frames], [1, 0], {
     extrapolateLeft: "clamp",
     extrapolateRight: "clamp",
   });
   return (
-    <AbsoluteFill style={{ pointerEvents: "none" }}>
+    <AbsoluteFill
+      style={{
+        pointerEvents: "none",
+        clipPath: own?.margin
+          ? `inset(${(own.margin * Math.min(width, height)) / 1080}px)`
+          : undefined,
+      }}
+    >
       {order.map(({ slot: [x, y] }, i) => {
         const seed = beat * 31 + i * 7;
         const kind = KINDS[Math.floor(rand(seed) * KINDS.length)];
+        const [small, large] = own ? own.size : [60, 120];
         const size =
-          (kind === "tape" ? 150 : 60 + rand(seed + 1) * 60) * g.unit;
+          (kind === "tape" && !own
+            ? 150
+            : small + rand(seed + 1) * (large - small)) * g.unit;
         const pop = spring({
           frame: frame - 2 - i * 3,
           fps,
@@ -255,16 +375,28 @@ export const Accents: React.FC<{
               left: x * width - size / 2,
               top: y * height - size / 2 + float,
               scale: `${pop * leave}`,
-              rotate: `${spin + drift + (1 - pop) * -120}deg`,
+              // pixel art stays square to the grid
+              rotate:
+                look.name === "pixel"
+                  ? "0deg"
+                  : `${(spin + drift) * (own?.spin ?? 1) + (1 - pop) * -120}deg`,
             }}
           >
-            <Shape
-              kind={kind}
-              size={size}
-              colour={palette[i % palette.length]}
-              look={look}
-              seed={seed}
-            />
+            {own ? (
+              <own.Shape
+                seed={seed}
+                size={size}
+                colour={palette[i % palette.length]}
+              />
+            ) : (
+              <Shape
+                kind={kind}
+                size={size}
+                colour={palette[i % palette.length]}
+                look={look}
+                seed={seed}
+              />
+            )}
           </div>
         );
       })}

@@ -5,23 +5,29 @@ import {
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
-import { fontStyle } from "./looks";
+import { clamp, OUT } from "./drawing";
+import { fontStyle, headline } from "./looks";
 import { Picture as PictureMoment } from "./picture";
 import {
-  Art,
-  artSpan,
   Badge,
-  clamp,
-  OUT,
   Pop,
   revealFrames,
   Rise,
+  setBlocks,
   Stage,
+  SubLine,
   Tag,
   usePop,
+  useStageRoom,
   Words,
 } from "./parts";
-import { PicturesContext, sizeFor, useLayout, useLook } from "./theme";
+import {
+  MotionsContext,
+  PicturesContext,
+  sizeFor,
+  useLayout,
+  useLook,
+} from "./theme";
 import type {
   AgnaScene,
   CompareScene,
@@ -35,57 +41,6 @@ import type {
 } from "./types";
 
 type Props<S> = { scene: S; frames: number };
-
-// The scene's picture: big stickers when it has `art` and fills the frame, else nothing.
-const Picture: React.FC<{
-  art?: string[];
-  artSize: number;
-  gap: number;
-}> = ({ art, artSize, gap }) => {
-  const { unit, split, vertical, full, pad } = useLayout();
-  if (art && art.length && !split) {
-    // The cluster never grows past the room it has, so no sticker is cut off by the frame's edge.
-    const [spanX, spanY] = artSpan(art.length, !vertical);
-    if (!vertical) {
-      // In a wide frame the stickers stand in the right third, beside the text (see Stage's `aside`).
-      return (
-        <div
-          style={{
-            position: "absolute",
-            top: 0,
-            bottom: 0,
-            right: pad.right * 0.6,
-            width: full.w * 0.34,
-            display: "flex",
-            alignItems: "center",
-          }}
-        >
-          <Art
-            names={art}
-            size={Math.min(
-              artSize * 1.15 * unit,
-              (full.w * 0.34) / spanX,
-              (full.h * 0.7) / spanY,
-            )}
-          />
-        </div>
-      );
-    }
-    return (
-      <div style={{ width: "100%", marginBottom: gap * unit }}>
-        <Art
-          names={art}
-          size={Math.min(
-            artSize * unit,
-            (full.w - pad.left - pad.right) / spanX,
-          )}
-        />
-      </div>
-    );
-  }
-  // No small icon instead: a lone badge beside a headline read as a stray mark.
-  return null;
-};
 
 // A thin rule between rows, drawn across as its row appears.
 const Hairline: React.FC<{ at: number }> = ({ at }) => {
@@ -112,7 +67,7 @@ const Heading: React.FC<{ text: string; size: number }> = ({ text, size }) => {
     <div
       style={{
         ...fontStyle(look.display),
-        fontSize: size,
+        fontSize: size * headline(look.display),
         lineHeight: 1.05,
         textWrap: "balance",
         color: look.ink,
@@ -125,14 +80,15 @@ const Heading: React.FC<{ text: string; size: number }> = ({ text, size }) => {
 };
 
 const Hook: React.FC<Props<HookScene>> = ({ scene, frames }) => {
-  const { unit } = useLayout();
+  const { unit, vertical } = useLayout();
+  // centred, unless a picture stands beside it in a wide frame
+  const centred = vertical || !scene.art?.length;
   return (
-    <Stage frames={frames} aside={!!scene.art?.length}>
-      <Picture
-        art={scene.art}
-        artSize={340}
-        gap={44}
-      />
+    <Stage
+      frames={frames}
+      align={centred ? "center" : "flex-start"}
+      art={{ names: scene.art, size: 340, gap: 44 }}
+    >
       {scene.kicker ? (
         <Rise at={0} style={{ marginBottom: 30 * unit }}>
           <Tag text={scene.kicker} size={30 * unit} />
@@ -144,6 +100,7 @@ const Hook: React.FC<Props<HookScene>> = ({ scene, frames }) => {
         perWord={3}
         start={5}
         size={sizeFor(scene.headline, 136, 112, 92) * unit}
+        align={centred ? "center" : "left"}
         strip
       />
     </Stage>
@@ -152,38 +109,29 @@ const Hook: React.FC<Props<HookScene>> = ({ scene, frames }) => {
 
 // One idea in a few words, as big as the frame allows: the quick beats between longer scenes.
 const Punch: React.FC<Props<PunchScene>> = ({ scene, frames }) => {
-  const look = useLook();
-  const { unit } = useLayout();
+  const { unit, split, vertical } = useLayout();
+  // Beside the video in a wide frame the column is narrow: full size stacked one word a line up to the frame's edge.
+  const narrow = split && !vertical;
+  // A longer line under stickers runs three lines deep at full size and pushes its sub-line down into the captions.
+  const crowded = scene.text.length > 16 && !!scene.art?.length && !split;
   return (
-    <Stage frames={frames} align="center" aside={!!scene.art?.length}>
-      <Picture
-        art={scene.art}
-        artSize={420}
-        gap={46}
-      />
+    <Stage
+      frames={frames}
+      align="center"
+      art={{ names: scene.art, size: 420, gap: 46 }}
+    >
       <Words
         text={scene.text}
+        emphasis={scene.emphasis}
         perWord={5}
         start={3}
-        size={170 * unit}
+        size={(narrow ? 124 : 170) * (crowded ? 0.8 : 1) * unit}
         align="center"
         lineHeight={0.98}
         strip
       />
       {scene.sub ? (
-        <Rise at={12} style={{ marginTop: 36 * unit }}>
-          <div
-            style={{
-              ...fontStyle(look.flair),
-              fontSize: 58 * unit * (look.flair.scale ?? 1),
-              color: look.accent,
-              textAlign: "center",
-              textShadow: look.glow?.(look.accent),
-            }}
-          >
-            {scene.sub}
-          </div>
-        </Rise>
+        <SubLine text={scene.sub} size={58 * unit} at={12} gap={36 * unit} />
       ) : null}
     </Stage>
   );
@@ -192,20 +140,19 @@ const Punch: React.FC<Props<PunchScene>> = ({ scene, frames }) => {
 const Quote: React.FC<Props<QuoteScene>> = ({ scene, frames }) => {
   const look = useLook();
   const { unit, split, vertical } = useLayout();
-  // With no picture beside it, a quote in a wide frame is set in the middle, not hugging the left with the right empty.
-  const centred = !vertical && !split && !scene.art?.length;
+  // A quote is set in the middle, its mark too. Only a picture standing beside it, in a wide frame, sends it left.
+  const centred = vertical || split || !scene.art?.length;
+  // Beside the video in a wide frame the column is narrower than a Short's: smaller type, as punches and stories have.
+  const narrow = split && !vertical ? 0.85 : 1;
   const words = scene.text.split(/\s+/).length;
   const perWord = Math.max(2, Math.min(5, (frames * 0.4) / words));
   const mark = usePop(0, 120);
   return (
     <Stage
       frames={frames}
-      aside={!!scene.art?.length}
       align={centred ? "center" : "flex-start"}
+      art={{ names: scene.art, size: 380, gap: 30 }}
     >
-      {scene.art && scene.art.length && !split ? (
-        <Picture art={scene.art} artSize={380} gap={30} />
-      ) : null}
       <div
         style={{
           display: "flex",
@@ -224,7 +171,7 @@ const Quote: React.FC<Props<QuoteScene>> = ({ scene, frames }) => {
             color: look.accent,
             textShadow: look.glow?.(look.accent),
             scale: `${mark}`,
-            transformOrigin: "left center",
+            transformOrigin: centred ? "center" : "left center",
           }}
         >
           “
@@ -235,58 +182,134 @@ const Quote: React.FC<Props<QuoteScene>> = ({ scene, frames }) => {
         emphasis={scene.emphasis}
         perWord={perWord}
         start={4}
-        size={sizeFor(scene.text, 112, 96, 80) * unit}
+        // a very short line, such as a punchline question, is set bigger still
+        size={
+          (scene.text.length <= 16 ? 136 : sizeFor(scene.text, 112, 96, 80)) *
+          unit *
+          narrow
+        }
         lineHeight={1.1}
         align={centred ? "center" : "left"}
       />
+      {scene.sub ? (
+        // who said it, when the quote is someone in the story
+        <SubLine
+          text={scene.sub}
+          size={50 * unit}
+          at={12}
+          gap={22 * unit}
+          align={centred ? "center" : "left"}
+        />
+      ) : null}
     </Stage>
   );
 };
 
 // An analogy as a clean table: what is on the left leads to what is on the right, row by row, and the last row — the
 // point — is set in the accent colour.
+// Words that may wrap only between words, never inside one (a browser breaks "Two-wheeler" after its hyphen).
+const unbroken = (text: string) =>
+  text.split(" ").map((word, index) => (
+    <React.Fragment key={index}>
+      {index ? " " : ""}
+      <span style={{ whiteSpace: "nowrap" }}>{word}</span>
+    </React.Fragment>
+  ));
+
 const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
   const look = useLook();
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { unit, split, full, pad } = useLayout();
+  const { unit, split, full, pad, vertical } = useLayout();
   const pictures = React.useContext(PicturesContext);
+  const motions = React.useContext(MotionsContext);
   const reveals = revealFrames(scene.rows, scene.from, frames, fps);
   const widest = Math.max(
     ...scene.rows.flatMap((row) => [row.left.length, row.right.length]),
   );
   // Fewer rows get bigger type; only long phrases make it smaller.
   const rows = scene.rows.length;
-  // Generated pictures need room to be recognised; plain icon badges can be smaller.
+  // Generated and moving pictures need room to be recognised; plain icon badges can be smaller.
   const marks = scene.rows.flatMap((row) => [row.left_icon, row.icon]);
-  const drawn = marks.some((name) => name && pictures.includes(name));
+  const drawn = marks.some(
+    (name) => name && (pictures.includes(name) || name in motions),
+  );
   const iconShare = drawn ? 1.6 : 1.3;
   const iconColumns =
     (scene.rows.some((row) => row.left_icon) ? 1 : 0) +
     (scene.rows.some((row) => row.icon) ? 1 : 0);
   // The type also has to fit the width there is: both sides keep room for about nine characters a line beside their
   // icons and the arrow, so words don't stack one per line in a narrow split.
+  // The two word columns share the width by how long their longest entries are (within 30-60% for the left), so
+  // short words on one side give the other side room. Columns the table doesn't use are left out, so their gaps
+  // don't squeeze the words.
+  const longest = (side: "left" | "right") =>
+    Math.max(...scene.rows.map((row) => row[side].length));
+  // A single word never breaks across lines (a hyphenated "Two-wheeler" split at its hyphen reads as two words), so
+  // each side's column also has to hold its longest word: about 0.62 of the type size a letter, with each word kept
+  // whole by `unbroken` below.
+  const longestWord = (side: "left" | "right") =>
+    Math.max(
+      ...scene.rows.flatMap((row) =>
+        row[side].split(/\s+/).map((word) => word.length),
+      ),
+    );
+  const needLeft = longestWord("left") * 0.62;
+  const needRight = longestWord("right") * 0.62;
+  // The words together need room for both longest words side by side. Sizing each side against a fixed share instead
+  // shrank the type of a table with short phrases but one longish word on the narrow side ("Normally" beside
+  // "A handkerchief") well below what the width allowed.
+  const wordRoom = Math.max(9.5, needLeft + needRight);
+  // The share by phrase length, widened where needed so each column still holds its longest word.
+  const wrappedShare = Math.min(
+    1 - needRight / wordRoom,
+    Math.max(
+      needLeft / wordRoom,
+      Math.min(
+        0.6,
+        Math.max(0.3, longest("left") / (longest("left") + longest("right"))),
+      ),
+    ),
+  );
   const room = full.w - pad.left - pad.right - 4 * 22 * unit;
-  const fits = room / (iconColumns * iconShare + 1.1 + 9.5);
+  const fits = room / (iconColumns * iconShare + 1.1 + wordRoom);
+  // A wide frame has the width to size the columns by whole phrases: each side on one line, or on two balanced lines
+  // where it must, instead of "When / the shawl / is misused" stacked in a column a third of the space. Each side
+  // takes the fewest lines that keep the type readable, the short side first, at a little over half the type size a
+  // letter with room for balanced wrapping (each column still holds its longest word).
+  const sideNeed = (side: "left" | "right", lines: number) =>
+    Math.max(
+      longest(side) * (lines === 1 ? 0.58 : (0.58 / lines) * 1.2),
+      side === "left" ? needLeft : needRight,
+    );
+  const phraseFit = (leftLines: number, rightLines: number) => {
+    const left = sideNeed("left", leftLines);
+    const right = sideNeed("right", rightLines);
+    return {
+      font: room / (iconColumns * iconShare + 1.1 + left + right),
+      share: left / (left + right),
+    };
+  };
+  const shortLeft = longest("left") <= longest("right");
+  const phrased = vertical
+    ? undefined
+    : [
+        phraseFit(1, 1),
+        shortLeft ? phraseFit(1, 2) : phraseFit(2, 1),
+        shortLeft ? phraseFit(2, 1) : phraseFit(1, 2),
+        phraseFit(2, 2),
+      ].find((fit) => fit.font >= 42 * unit);
   const font = Math.min(
     (rows <= 2 ? 66 : rows === 3 ? 58 : 50) * (widest > 22 ? 0.88 : 1) * unit,
-    fits,
+    phrased ? phrased.font : fits,
   );
+  const share = phrased ? phrased.share : wrappedShare;
   const icon = font * iconShare;
   const hot = look.accent;
   // One grid for the whole table (icon, words, arrow, icon, words), so every column lines up down the rows. A side
   // with an icon on any row keeps the icon column on every row.
   const leftIcons = scene.rows.some((row) => row.left_icon);
   const rightIcons = scene.rows.some((row) => row.icon);
-  // The two word columns share the width by how long their longest entries are (within 30-60% for the left), so
-  // short words on one side give the other side room. Columns the table doesn't use are left out, so their gaps
-  // don't squeeze the words.
-  const longest = (side: "left" | "right") =>
-    Math.max(...scene.rows.map((row) => row[side].length));
-  const share = Math.min(
-    0.6,
-    Math.max(0.3, longest("left") / (longest("left") + longest("right"))),
-  );
   const columns = [
     leftIcons ? `${icon}px` : null,
     `minmax(0, ${share.toFixed(3)}fr)`,
@@ -352,7 +375,7 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
                 distance={30}
                 style={{ ...cell, ...words, color: look.soft }}
               >
-                {row.left}
+                {unbroken(row.left)}
               </Rise>
               <svg
                 width={font * 1.1}
@@ -394,7 +417,7 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
                   textShadow: look.glow?.(last ? look.accent : look.accent2),
                 }}
               >
-                {row.right}
+                {unbroken(row.right)}
               </Pop>
             </React.Fragment>
           );
@@ -443,18 +466,14 @@ const List: React.FC<Props<ListScene>> = ({ scene, frames }) => {
               }}
             >
               {icons && item.icon ? (
-                <Badge
-                  name={item.icon}
-                  size={marker}
-                  hot={index === latest}
-                />
+                <Badge name={item.icon} size={marker} hot={index === latest} />
               ) : (
                 <div
                   style={{
                     ...fontStyle(look.display),
                     width: marker,
                     flexShrink: 0,
-                    fontSize: text * 1.15,
+                    fontSize: text * 1.15 * headline(look.display),
                     color: index === latest ? look.accent : look.soft,
                     textShadow: look.glow?.(look.accent),
                   }}
@@ -489,10 +508,7 @@ const Agna: React.FC<Props<AgnaScene>> = ({ scene, frames }) => {
   const stamp = interpolate(frame, [0, 8], [1.6, 1], { ...clamp, easing: OUT });
   const colour = look.accent;
   return (
-    <Stage frames={frames} aside={!!scene.art?.length}>
-      {scene.art && scene.art.length ? (
-        <Picture art={scene.art} artSize={380} gap={30} />
-      ) : null}
+    <Stage frames={frames} art={{ names: scene.art, size: 380, gap: 30 }}>
       <div
         style={{
           display: "flex",
@@ -533,33 +549,47 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
   const look = useLook();
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const { unit } = useLayout();
+  const { unit, split, vertical } = useLayout();
   const reveals = revealFrames(scene.lines, scene.from, frames, fps);
-  const node = 92 * unit;
+  // Beside the video in a wide frame each line wraps in a narrow column; full-size type ran three lines a beat and
+  // pushed the timeline up against the frame's edge.
+  const narrow = split && !vertical ? 0.78 : 1;
+  // A Short's column is tall and narrow: bigger type fills it, where the wide frame's size looked lost.
+  const tall = vertical ? 1.2 : 1;
+  const node = 92 * unit * narrow;
+  const textSize =
+    (scene.lines.length > 3 ? 58 : 70) *
+    unit *
+    narrow *
+    tall *
+    headline(look.display);
+  // Each beat's lines are set by measure, all beats at one size (see setBlocks), so none leaves a word alone.
+  const face = { ...look.display, upper: false, tracking: "-0.02em" };
+  const set = setBlocks(
+    scene.lines.map((line) => line.text),
+    face,
+    textSize,
+    useStageRoom(scene.art) - node - 34 * unit,
+  );
+  const size = textSize * set.scale;
+  // each marker sits level with the first line of its beat, and the rail runs from marker to marker
+  const lineBox = size * 1.08;
   const shown = reveals.filter((r) => r <= frame).length;
   // One kind of marker down the timeline: icons only when every line has one, dots otherwise.
   const icons = scene.lines.every((line) => line.icon);
   return (
-    <Stage frames={frames}>
+    // the timeline is one block, set in the middle unless a picture stands beside it in a wide frame
+    <Stage
+      frames={frames}
+      align={vertical || split || !scene.art?.length ? "center" : "flex-start"}
+      art={{ names: scene.art, size: 360, gap: 40 }}
+    >
       {scene.place ? (
         <Rise at={0} style={{ marginBottom: 40 * unit }}>
           <Tag text={scene.place} size={30 * unit} />
         </Rise>
       ) : null}
       <div style={{ position: "relative", paddingLeft: node + 34 * unit }}>
-        <div
-          style={{
-            position: "absolute",
-            left: node / 2 - 2 * unit,
-            top: node / 2,
-            bottom: node / 2,
-            width: 4 * unit,
-            backgroundColor: look.soft,
-            opacity: 0.6,
-            transformOrigin: "top",
-            scale: `1 ${interpolate(frame, [0, frames * 0.75], [0, 1], clamp)}`,
-          }}
-        />
         {scene.lines.map((line, index) => {
           const current = index === shown - 1;
           return (
@@ -568,13 +598,34 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
               at={reveals[index]}
               style={{
                 position: "relative",
-                minHeight: node,
+                minHeight: lineBox,
                 display: "flex",
-                alignItems: "center",
+                alignItems: "flex-start",
                 marginBottom: 36 * unit,
               }}
             >
-              <div style={{ position: "absolute", left: -node - 34 * unit }}>
+              {index < scene.lines.length - 1 ? (
+                <div
+                  style={{
+                    position: "absolute",
+                    left: -node - 34 * unit + node / 2 - 2 * unit,
+                    top: lineBox / 2,
+                    height: `calc(100% + ${36 * unit}px)`,
+                    width: 4 * unit,
+                    backgroundColor: look.soft,
+                    opacity: 0.6,
+                    transformOrigin: "top",
+                    scale: `1 ${interpolate(frame, [reveals[index], reveals[index + 1]], [0, 1], clamp)}`,
+                  }}
+                />
+              ) : null}
+              <div
+                style={{
+                  position: "absolute",
+                  left: -node - 34 * unit,
+                  top: (lineBox - node) / 2,
+                }}
+              >
                 {icons && line.icon ? (
                   <Badge name={line.icon} size={node} hot={current} />
                 ) : (
@@ -603,14 +654,19 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
                   ...fontStyle(look.display),
                   textTransform: "none",
                   letterSpacing: "-0.02em",
-                  fontSize: (scene.lines.length > 3 ? 58 : 70) * unit,
+                  fontSize: size,
                   lineHeight: 1.08,
-                  textWrap: "balance",
+                  whiteSpace: "nowrap", // the lines are already broken
                   color: current ? look.ink : look.soft,
                   textShadow: current ? look.glow?.(look.accent) : undefined,
                 }}
               >
-                {line.text}
+                {set.lines[index].map((part, k) => (
+                  <React.Fragment key={k}>
+                    {k > 0 ? <br /> : null}
+                    {part}
+                  </React.Fragment>
+                ))}
               </div>
             </Rise>
           );
@@ -624,7 +680,7 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
 const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
   const look = useLook();
   const frame = useCurrentFrame();
-  const { unit, vertical, full } = useLayout();
+  const { unit, full, pad } = useLayout();
   const ring = look.accent;
   return (
     <>
@@ -632,7 +688,10 @@ const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
         style={{
           alignItems: "center",
           justifyContent: "center",
-          top: vertical ? -180 * unit : 0,
+          // the rings centre on the line: they fill the same open area the Stage centres it in
+          top: pad.top,
+          bottom: pad.bottom,
+          height: "auto",
         }}
       >
         {[0, 1, 2].map((i) => {
@@ -653,34 +712,22 @@ const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
           );
         })}
       </AbsoluteFill>
-      <Stage frames={frames + 6} align="center" aside={!!scene.art?.length}>
-        <Picture
-          art={scene.art}
-          artSize={400}
-          gap={40}
-        />
+      <Stage
+        frames={frames + 6}
+        align="center"
+        art={{ names: scene.art, size: 400, gap: 40 }}
+      >
         <Words
           text={scene.text}
+          emphasis={scene.emphasis}
           perWord={3}
           start={4}
-          size={sizeFor(scene.text, 128, 104, 86) * unit}
+          // the line to remember is set as big as a punch's, not smaller than the beats before it
+          size={sizeFor(scene.text, 140, 120, 100) * unit}
           align="center"
         />
         {scene.sub ? (
-          <Rise at={14} style={{ marginTop: 26 * unit }}>
-            <div
-              style={{
-                ...fontStyle(look.flair),
-                fontSize: 54 * unit * (look.flair.scale ?? 1),
-                lineHeight: 1.1,
-                color: look.accent,
-                textAlign: "center",
-                textShadow: look.glow?.(look.accent),
-              }}
-            >
-              {scene.sub}
-            </div>
-          </Rise>
+          <SubLine text={scene.sub} size={54 * unit} at={14} gap={26 * unit} />
         ) : null}
       </Stage>
     </>

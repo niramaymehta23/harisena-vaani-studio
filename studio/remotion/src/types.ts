@@ -1,5 +1,16 @@
+import type { LottieAnimationData } from "@remotion/lottie";
+
 export type Format = "short" | "long";
-export type LookName = "paper" | "engraving" | "editorial";
+export type LookName =
+  | "paper"
+  | "engraving"
+  | "editorial"
+  | "pixel"
+  | "folk"
+  | "watercolour"
+  | "riso"
+  | "sketchbook"
+  | "clay";
 
 // full: the graphic fills the screen. split: the speaker's video takes the top half (the left half in a long clip)
 // and the graphic sits in the other half.
@@ -9,7 +20,13 @@ type Timed = { at?: number; icon?: string };
 
 type Base = { from: number; to: number };
 // `art` is one to three icon names drawn as big sticker illustrations of the scene's idea.
-type Graphic = Base & { layout?: Layout; icon?: string; art?: string[] };
+// `captions: false` hides the captions while the graphic is up, where they would contradict or crowd it.
+type Graphic = Base & {
+  layout?: Layout;
+  icon?: string;
+  art?: string[];
+  captions?: boolean;
+};
 
 export type HookScene = Graphic & {
   type: "hook";
@@ -21,11 +38,13 @@ export type PunchScene = Graphic & {
   type: "punch";
   text: string;
   sub?: string;
+  emphasis?: string[];
 };
 export type QuoteScene = Graphic & {
   type: "quote";
   text: string;
   emphasis?: string[];
+  sub?: string; // who said it
 };
 export type CompareScene = Graphic & {
   type: "compare";
@@ -57,6 +76,7 @@ export type EndScene = Graphic & {
   type: "end";
   text: string;
   sub?: string;
+  emphasis?: string[];
 };
 
 // A full-screen illustrated moment: a setting drawn in layers, a hero object under light, and the moment's words.
@@ -97,4 +117,6 @@ export type ClipProps = {
   scenes: Scene[];
   captions: CaptionPage[];
   pictures?: string[]; // names of generated illustrations in public/pictures/<name>.png
+  motions?: Record<string, LottieAnimationData>; // the moving pictures the storyboard lists, by name
+  joins?: number[]; // clip times where two pieces of the recording meet, each under a full-screen graphic
 };
