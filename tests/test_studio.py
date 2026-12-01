@@ -107,6 +107,33 @@ class TestCaptionBreaks(unittest.TestCase):
         self.assertEqual(pages[0]["text"], "That's why attending satsang is an investment:")
         self.assertTrue(pages[1]["text"].startswith("just an hour"))
 
+    def test_a_sentence_s_last_word_does_not_start_a_page(self):
+        cues = [
+            {
+                "start": 0.0,
+                "end": 12.0,
+                "text": '"You taught me maths, and that\'s why I passed with such good marks." Now, Swamiji '
+                "hadn't taught her maths for just one day.",
+            }
+        ]
+        pages = studio.caption_pages(studio.speech_words(cues, []), 0.0, 12.0, max_chars=60)
+        texts = [page["text"] for page in pages]
+        self.assertIn("and that's why I passed with such good marks.\"", texts)
+        self.assertTrue(all(len(text) <= 60 for text in texts))
+        self.assertFalse(any(text.startswith("marks") for text in texts))
+
+    def test_that_break_prefers_a_comma_to_a_pause(self):
+        cues = [
+            {
+                "start": 0.0,
+                "end": 9.0,
+                "text": "When the results came, she passed with good marks— a great rank, she secured",
+            }
+        ]
+        cues.append({"start": 10.0, "end": 11.0, "text": "a top rank."})  # he pauses briefly before "a top rank"
+        pages = studio.caption_pages(studio.speech_words(cues, []), 0.0, 11.0, max_chars=84)
+        self.assertEqual(pages[-1]["text"], "she secured a top rank.")
+
     def test_no_page_ends_on_a_small_word(self):
         cues = [
             {
@@ -196,6 +223,43 @@ class TestAlignGraphics(unittest.TestCase):
         self.assertAlmostEqual(picture["from"], 64.4 - studio.GRAPHIC_LEAD_SECONDS, places=2)
         self.assertAlmostEqual(picture["to"] - picture["from"], 8.7, places=1)  # it keeps its length
         self.assertEqual(board["scenes"][0]["to"], picture["from"])
+
+    def split_board(self):
+        return {
+            "scenes": [
+                {"type": "speaker", "from": 0.0, "to": 10.0},
+                {"type": "quote", "layout": "split", "from": 10.0, "to": 20.0, "text": "Could you please teach me?"},
+                {"type": "punch", "layout": "split", "from": 20.0, "to": 26.0, "text": "Where did he sit?"},
+                {"type": "speaker", "from": 26.0, "to": 40.0},
+            ]
+        }
+
+    def test_a_short_gap_stays_with_the_layout_before_it(self):
+        words = self.words("could you please teach me?", 10.2) + self.words("but where did he sit?", 22.5)
+        board = self.split_board()
+        studio.align_graphics(board, words, 40.0)
+        self.assertEqual([s["type"] for s in board["scenes"]], ["speaker", "quote", "punch", "speaker"])
+        self.assertEqual(board["scenes"][1]["to"], board["scenes"][2]["from"])
+
+    def test_a_long_gap_goes_to_the_speaker(self):
+        words = self.words("could you please teach me?", 10.2) + self.words("but where did he sit?", 25.5)
+        board = self.split_board()
+        studio.align_graphics(board, words, 40.0, min_hold=4.0)
+        self.assertEqual([s["type"] for s in board["scenes"]], ["speaker", "quote", "speaker", "punch", "speaker"])
+
+    def test_a_graphic_covering_a_join_stays_on_it(self):
+        words = self.words("when the results came she passed", 49.5)
+        board = {
+            "scenes": [
+                {"type": "speaker", "from": 0.0, "to": 48.6},
+                {"type": "quote", "from": 48.6, "to": 56.0, "text": "When the results came, she passed."},
+                {"type": "speaker", "from": 56.0, "to": 70.0},
+            ]
+        }
+        studio.align_graphics(board, words, 70.0, joins=[49.18])
+        self.assertLessEqual(board["scenes"][1]["from"], 49.18 - studio.JOIN_COVER_SECONDS)
+        studio.align_graphics(board, words, 70.0)
+        self.assertGreater(board["scenes"][1]["from"], 49.18)  # with no join there, it moves to the words
 
     def test_a_repeated_phrase_matches_the_saying_nearest_the_graphic(self):
         words = self.words("one yojan means twelve kilometers.", 108.8) + self.words(

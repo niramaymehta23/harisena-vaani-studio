@@ -9,7 +9,7 @@ import {
 import { rand } from "./drawing";
 import type { Look } from "./looks";
 import { useManner } from "./manners";
-import { frameGeometry, useLook } from "./theme";
+import { frameGeometry, SHORTS_RAIL, useLook } from "./theme";
 
 // Collage accents: small abstract shapes — triangles, discs, zigzags, squiggles, halftone patches, tape — that pop in
 // around a graphic, float while it is up and pop out with it. Each scene gets its own set, placed in the frame's
@@ -55,6 +55,24 @@ const SLOTS = {
     [0.97, 0.92],
   ],
 };
+
+// In a Short, a shape that would sit under the platform's buttons moves up just clear of them, unless another shape
+// already sits near there; one in the bottom fifth, under the title, is left out.
+const clearOfButtons = (slots: number[][], vertical: boolean) =>
+  !vertical
+    ? slots
+    : slots.flatMap(([x, y], i) => {
+        if (y > SHORTS_RAIL.bottom) return [];
+        if (x <= SHORTS_RAIL.x || y <= SHORTS_RAIL.y) return [[x, y]];
+        const crowded = slots.some(
+          ([ox, oy], j) =>
+            j !== i &&
+            ox > SHORTS_RAIL.x &&
+            oy <= SHORTS_RAIL.y &&
+            SHORTS_RAIL.y - oy < 0.12,
+        );
+        return crowded ? [] : [[x, SHORTS_RAIL.y - 0.02]];
+      });
 
 const colours = (look: Look) =>
   look.name === "engraving"
@@ -307,8 +325,11 @@ export const Accents: React.FC<{
   // The pixel look's clouds fill the top margin, so its shapes keep off it too.
   const top = (art && !split) || look.name === "pixel" ? 0.2 : 0;
   const places = own ? own.slots : SLOTS;
-  const slots = (g.vertical ? places.vertical : places.wide).filter(
-    ([x, y]) => y > below && y > top && x > left,
+  const slots = clearOfButtons(
+    (g.vertical ? places.vertical : places.wide).filter(
+      ([x, y]) => y > below && y > top && x > left,
+    ),
+    g.vertical,
   );
   // A different handful of shapes, in different places, for every scene.
   const count = Math.min(slots.length, split ? 3 : 6);

@@ -10,8 +10,14 @@ import { clamp, OUT, rand } from "./drawing";
 import { fontStyle, headline, type Look } from "./looks";
 import { useManner } from "./manners";
 import type { Manner } from "./manners/kit";
-import { revealFrames, Sticker } from "./parts";
-import { MomentContext, useLayout, useLook } from "./theme";
+import { revealFrames, Sticker, widthOf } from "./parts";
+import {
+  MomentContext,
+  QuietContext,
+  SHORTS_RAIL,
+  useLayout,
+  useLook,
+} from "./theme";
 import type { PictureScene, Setting } from "./types";
 
 // A picture scene is an illustrated moment from the story, the way a motion designer would stage it: a setting drawn
@@ -342,8 +348,7 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
             strokeWidth={(k === 0 ? 6 : 14) * (own?.lines?.weight ?? 1) * u}
             opacity={own?.lines ? 1 : k === 0 ? 0.9 : 0.7}
             filter={
-              own?.lines?.filter ??
-              (k === 0 ? "url(#pc-glow-arch)" : undefined)
+              own?.lines?.filter ?? (k === 0 ? "url(#pc-glow-arch)" : undefined)
             }
           />
         ))}
@@ -425,8 +430,19 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
             floodColor={look.accent3}
           />
         </filter>
-        <filter id="pc-glow-flame" x="-200%" y="-100%" width="500%" height="300%">
-          <feDropShadow dx={0} dy={0} stdDeviation={9 * u} floodColor={look.accent3} />
+        <filter
+          id="pc-glow-flame"
+          x="-200%"
+          y="-100%"
+          width="500%"
+          height="300%"
+        >
+          <feDropShadow
+            dx={0}
+            dy={0}
+            stdDeviation={9 * u}
+            floodColor={look.accent3}
+          />
         </filter>
         {/* pixel: the scenery is sampled once per block and each sample grown to fill its block, so the layered
             land reads as pixel art */}
@@ -439,7 +455,13 @@ const Scenery: React.FC<{ setting: Setting }> = ({ setting }) => {
           filterUnits="userSpaceOnUse"
           primitiveUnits="userSpaceOnUse"
         >
-          <feFlood x={block / 2} y={block / 2} width={1} height={1} floodColor="#000" />
+          <feFlood
+            x={block / 2}
+            y={block / 2}
+            width={1}
+            height={1}
+            floodColor="#000"
+          />
           <feComposite width={block} height={block} />
           <feTile result="grid" />
           <feComposite in="SourceGraphic" in2="grid" operator="in" />
@@ -471,6 +493,7 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
   const frame = useCurrentFrame();
   const { fps, width, height } = useVideoConfig();
   const { unit, vertical, pad, captionBottom } = useLayout();
+  const quiet = React.useContext(QuietContext);
   const enter = interpolate(frame, [0, 12], [0, 1], { ...clamp, easing: OUT });
   const leave = interpolate(frame, [frames - 6, frames], [1, 0], clamp);
   const heroPop = spring({
@@ -502,6 +525,17 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
       ];
   // The looks drawn in manners keep a wide frame's upper two chips below its title, which they touched.
   const lower = (i: number) => (own && !vertical && i % 6 < 2 ? 0.05 : 0);
+  // A chip stays inside the frame however long its words, and in a Short clear of the platform's buttons down the right
+  // edge: its middle moves in from its spot as far as it needs to.
+  const chipX = (text: string, sx: number, sy: number) => {
+    const half = (widthOf(text, look.body, 34 * unit) + 60 * unit) / 2;
+    const right =
+      vertical && sy > SHORTS_RAIL.y - 0.08 ? SHORTS_RAIL.x - 0.01 : 0.96;
+    return Math.max(
+      0.04 * width + half,
+      Math.min(sx * width, right * width - half),
+    );
+  };
   const stampAt = 16;
   const stampIn = interpolate(frame, [stampAt, stampAt + 7], [2.2, 1], {
     ...clamp,
@@ -517,18 +551,20 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
       >
         <Scenery setting={scene.setting} />
         {/* a soft wash of the ground colour where the captions sit, so their dark type reads cleanly over busy
-            scenery such as lit windows */}
-        <div
-          style={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: captionBottom - 80 * unit,
-            // a wide frame's captions take less height; a shorter wash leaves the scenery's lower details clean
-            height: (vertical ? 340 : 290) * unit,
-            background: `linear-gradient(transparent, ${look.ground}d9 32%, ${look.ground}d9 68%, transparent)`,
-          }}
-        />
+            scenery such as lit windows; none when no caption shows, where it only faded the scenery */}
+        {quiet ? null : (
+          <div
+            style={{
+              position: "absolute",
+              left: 0,
+              right: 0,
+              bottom: captionBottom - 80 * unit,
+              // a wide frame's captions take less height; a shorter wash leaves the scenery's lower details clean
+              height: (vertical ? 340 : 290) * unit,
+              background: `linear-gradient(transparent, ${look.ground}d9 32%, ${look.ground}d9 68%, transparent)`,
+            }}
+          />
+        )}
       </AbsoluteFill>
       {Front ? (
         // it comes in with the setting, over whatever was on screen before
@@ -593,18 +629,18 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
             rotate: `${(1 - heroPop) * -25 + Math.sin(frame / 30) * 2}deg`,
           }}
         >
-          <Sticker
-            name={scene.hero}
-            size={heroSize}
-            colour={look.accent}
-          />
+          <Sticker name={scene.hero} size={heroSize} colour={look.accent} />
         </div>
       ) : null}
       {/* the words of the moment: a kicker and title up top, speech chips around the hero, a stamp across it */}
       <div
         style={{
           position: "absolute",
-          top: pad.top - 20 * unit,
+          // the sketchbook's scalloped sky runs across a wide frame's top, so the title comes down clear of it
+          top:
+            pad.top -
+            20 * unit +
+            (look.name === "sketchbook" && !vertical ? 30 * unit : 0),
           left: pad.left,
           right: pad.right,
           textAlign: "center",
@@ -656,8 +692,9 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
             key={`${chip.text}-${i}`}
             style={{
               position: "absolute",
-              left: sx * width,
-              top: (sy + lower(i)) * height + Math.sin(frame / 16 + i) * 8 * unit,
+              left: chipX(chip.text, sx, sy),
+              top:
+                (sy + lower(i)) * height + Math.sin(frame / 16 + i) * 8 * unit,
               translate: "-50% -50%",
               scale: `${pop}`,
               rotate: `${(rand(i + 4) - 0.5) * 12}deg`,

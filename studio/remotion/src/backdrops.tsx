@@ -391,13 +391,7 @@ const Pixel: React.FC<BeatProps> = ({ beat, beatFrame }) => {
           0.18 * Math.sin(t * Math.PI * 5.3 + seed * 2));
       const y = snap(top - h);
       blocks.push(
-        <rect
-          key={c}
-          x={c * px}
-          y={y}
-          width={px}
-          height={height - y}
-        />,
+        <rect key={c} x={c * px} y={y} width={px} height={height - y} />,
       );
     }
     return blocks;

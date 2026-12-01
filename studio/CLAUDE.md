@@ -10,7 +10,8 @@ YouTube Shorts and Instagram Reels, and **long clips** for normal YouTube upload
 `tools/studio.py` does everything exact: names, limits, cuts, checks and rendering. You do the judgement: which clips,
 and what story each video tells. Never hand-write times, cut media with your own ffmpeg commands, or skip its checks.
 
-Run it from this folder as `python3 tools/studio.py <command>`. `status` shows every talk and how far it has got.
+Run it from this folder as `../.venv/bin/python tools/studio.py <command>`: the project's own Python has numpy and
+Pillow, which `pictures` needs (the system `python3` may not). `status` shows every talk and how far it has got.
 
 When the user says "start", or drops files and asks you to go, work through these steps. Only step 3 stops for them.
 
@@ -131,15 +132,15 @@ to back from 0 to exactly the clip's `duration`.
 | Scene | Use it for | Fields |
 | --- | --- | --- |
 | `hook` | The opening question or claim. Always the first scene | `headline`, optional `kicker`, `emphasis` |
-| `punch` | A beat of two or three words, as big as the frame: fast pacing between longer scenes | `text` (up to 32 characters), optional `sub` |
-| `quote` | One line worth reading | `text`, optional `emphasis` |
+| `punch` | A beat of two or three words, as big as the frame: fast pacing between longer scenes | `text` (up to 32 characters), optional `sub`, `emphasis` |
+| `quote` | One line worth reading | `text`, optional `emphasis`, `sub` (who said it, when it is someone in the story: "she asked") |
 | `compare` | An analogy, side by side. The last row is highlighted, so end on the point | `title`, 2-5 `rows` of `left`, `right` |
 | `list` | Several points or commands | `title`, 2-5 `items` of `text` |
 | `agna` | One direct command, stamped on screen | `text`, optional `label`, `emphasis` |
 | `story` | The beats of a story, told as a timeline | optional `place`, 1-5 `lines` of `text` |
 | `picture` | An illustrated moment of a story: a setting, a hero object under light, the moment's words | `setting`, optional `hero`, `kicker`, `title`, 1-6 `chips` of `text`, `stamp`, `effect` |
 | `speaker` | Guruhari Prabodh Swamiji talking, from the video | optional `label`, `focus` (0 left to 1 right) |
-| `end` | The closing line | `text`, optional `sub` |
+| `end` | The closing line | `text`, optional `sub`, `emphasis` |
 
 Rows, items and lines can take `at`: the clip time when they appear. Set it from `captions.json`, so each appears as it
 is spoken. Caption times follow the real pauses in his speech (`prepare` measures them from the audio, and writes when
@@ -312,7 +313,10 @@ or a fact he didn't state.
 **Say it whole on screen.** On-screen text is not a transcript: word it so it reads as a complete thought on its own.
 Swap "it", "this", "that" and "those" for what they mean, tighten, or join two lines into one: he says "God knows its
 worth; we don't", the screen says "God knows the worth of a soul. We don't." Keep his meaning and his strongest words;
-the liberty is in the wording, never in the teaching. Captions stay his translated words. `align` only finds a graphic
+the liberty is in the wording, never in the teaching. Write it in your own concise words, the way an editor would: numerals
+for numbers ("2½ months", not "two and a half months"), no filler ("Right? So", "you see"), no narration inside a
+quote card (the card's big mark already says someone is speaking). Never edit the SRT for it: captions stay his
+translated words. `align` only finds a graphic
 whose words he actually says, so time a reworded one by hand to the moment he says that idea, never before it. Keep names and terms as `../data/channel.md` spells them, including in captions you describe.
 Follow its upasana section: never present the guru parampara differently from it. Keep "Swamiji" and "Guruhari" as
 said: never expand them into a full name on screen or in a title, because the audience knows who is meant. This needs
@@ -346,13 +350,28 @@ this for every frame:
   single orphan word, no column three lines deep beside one line); pictures in proportion to the text.
 - **Visibility.** Every word stands clearly off what is behind it; no backdrop shape, ring or glow shares the text's
   colour; captions readable over the video and over pictures.
-- **Clutter.** Not too many things at once; collage shapes stay in the margins and never touch text or pictures.
+- **Composition.** A lone text block is centred, across and in the open area it has, unless something stands
+  beside it; nothing floats high with an empty band under it; the end card's rings centre on its line.
+- **Emphasis.** The emphasised words are visibly bigger and bolder than the rest, and a phrase stays on one line.
+- **Safe zones.** A Short's bottom fifth (title, channel, music) and its right edge (like, comment, share) are covered
+  by the platform. Nothing that matters lives there, and no decoration either. `SHORTS_RAIL` in `remotion/src/theme.ts`
+  marks it: the Short's even side padding, the caption width, chips and collage shapes all keep clear of it, so a new
+  look's shapes and pieces must too.
+- **Clutter.** Not too many things at once; collage shapes stay in the margins and never touch text, tape or pictures,
+  and never share the emphasis colour.
 - **Truth and fit.** Each picture shows exactly what is said (a mango, not an orange); no meaningless decoration.
 - **The speaker.** His face is in frame (fix with `focus`), framed with breathing room, and on screen for 60-75%.
 
-The captions hide themselves while a graphic shows the same words, or while they say most of the graphic's big words,
-so a sentence is never on screen twice. A graphic with `"captions": false` hides them for as long as it is up: use it
-where the caption would contradict the graphic or crowd it. Fix the storyboard,
+Look at each frame as a first-time viewer on a phone would: what jumps out as off? A viewer notices a left-aligned
+block in a centred frame, a doodle sitting on the tape, a word alone on a line, text that appears before it is said.
+Those are the faults the user points out, and none of them should reach the user. Bring a designer's critique to it
+(the design-critique skill's checklist), not only the list above.
+
+The captions step aside (`shown_captions` in the tools) while a graphic shows the same words: when the graphic shows
+most of the caption, when the caption says the graphic's big words on one page or over several, or when a chip that
+is up says it. Numbers match their words. What is left of a caption shows only if it lasts a second, so nothing
+flashes. A graphic with no captions under it is laid out without room for them. `"captions": false` hides them for
+as long as the graphic is up: use it where the caption would contradict the graphic or crowd it. Fix the storyboard,
 or the code when it is the design, and preview again until every frame passes. A long clip's full render is costly, so
 fix things here.
 

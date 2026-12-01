@@ -909,7 +909,7 @@ export const folk: Manner = {
         ].join(", "),
         boxDecorationBreak: "clone",
         WebkitBoxDecorationBreak: "clone",
-        padding: "0.1em 0.2em 0.14em 0.26em",
+        padding: "0.1em 0.34em 0.14em", // even at both ends, so the line centres
         filter: `drop-shadow(0 5px 5px rgba(66,41,47,0.2))`,
       };
     },

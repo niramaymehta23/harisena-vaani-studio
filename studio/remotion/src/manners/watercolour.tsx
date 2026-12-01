@@ -795,7 +795,7 @@ export const watercolour: Manner = {
       background: `${swash} 0 50% / ${wipe}% 100% no-repeat`,
       boxDecorationBreak: "clone",
       WebkitBoxDecorationBreak: "clone",
-      padding: "0.06em 0.1em 0.12em 0.24em",
+      padding: "0.06em 0.28em 0.12em", // even at both ends, so the line centres
     }),
   },
   Sticker: ({ size, colour, mark }) => (

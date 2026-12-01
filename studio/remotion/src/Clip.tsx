@@ -330,71 +330,12 @@ const SpeakerLabel: React.FC<{ label: string }> = ({ label }) => {
   );
 };
 
-const wordsOf = (text: string) =>
-  text
-    .toLowerCase()
-    .replace(/[^\p{L}\p{N}\s'’-]/gu, " ")
-    .split(/\s+/)
-    .filter(Boolean);
-
-// Whether the graphic on screen already shows the words being said, so the captions would only repeat it.
-const repeats = (scene: Scene, captions: CaptionPage[], now: number) => {
-  if (scene.type === "speaker") return false;
-  const page = captions.find((p) => now >= p.from && now < p.to);
-  if (!page) return false;
-  const shown = new Set(
-    wordsOf(
-      [
-        "headline" in scene ? scene.headline : "",
-        "text" in scene ? scene.text : "",
-        "title" in scene ? scene.title : "",
-        "sub" in scene ? (scene.sub ?? "") : "",
-        ...("rows" in scene
-          ? scene.rows.flatMap((r) => [r.left, r.right])
-          : []),
-        ...("items" in scene ? scene.items.map((item) => item.text) : []),
-        ...("lines" in scene ? scene.lines.map((line) => line.text) : []),
-        ...("chips" in scene
-          ? (scene.chips ?? []).map((chip) => chip.text)
-          : []),
-        "kicker" in scene ? (scene.kicker ?? "") : "",
-        "stamp" in scene ? (scene.stamp ?? "") : "",
-      ].join(" "),
-    ),
+// Whether any caption shows during a graphic. The studio tools leave out captions that would repeat the graphic on
+// screen (shown_captions), so a graphic with none is laid out without room for them.
+const captioned = (scene: Scene, captions: CaptionPage[]) =>
+  captions.some(
+    (page) => page.from < scene.to - 0.25 && page.to > scene.from + 0.25,
   );
-  const said = wordsOf(page.text);
-  if (
-    said.length > 0 &&
-    said.filter((w) => shown.has(w)).length / said.length >= 0.75
-  ) {
-    return true;
-  }
-  // The other way round too: when the caption says most of what the graphic's big words show, the same sentence
-  // would be on screen twice (a headline "Without a second thought" over the caption "Without a second thought, the
-  // boy took off the gold chain…"), so the caption steps aside. Only words that carry meaning are counted, and only
-  // the big words: counting a sub-line too let a caption repeat the headline in full ("probably worth thousands of
-  // rupees" under "Worth thousands of rupees", whose sub was "An extremely expensive shawl").
-  const main = wordsOf(
-    [
-      "headline" in scene ? scene.headline : "",
-      "text" in scene ? scene.text : "",
-      scene.type === "picture" ? (scene.title ?? "") : "",
-    ].join(" "),
-  ).filter(meaningful);
-  const heard = new Set(said);
-  return (
-    main.length > 0 &&
-    main.filter((w) => heard.has(w)).length / main.length >= 0.6
-  );
-};
-
-const SMALL_WORDS = new Set(
-  "the and but for not you your are was were has had his her its our their this that with from into than then they them what when who how why all any can will just".split(
-    " ",
-  ),
-);
-const meaningful = (word: string) =>
-  word.length > 2 && !SMALL_WORDS.has(word);
 
 // Fetches the fonts of a look that loads its own, holding the render until they are in. Says whether they are: nothing is
 // drawn before, since graphics are measured in them (see Stage).
@@ -488,7 +429,7 @@ const ClipBody: React.FC<ClipProps> = ({
                     art={!!scene.art?.length}
                   />
                 )}
-                <QuietContext.Provider value={scene.captions === false}>
+                <QuietContext.Provider value={!captioned(scene, captions)}>
                   <MomentContext.Provider value={{ ...moment, frame }}>
                     <GraphicView scene={scene} frames={frames} />
                   </MomentContext.Provider>
@@ -498,17 +439,11 @@ const ClipBody: React.FC<ClipProps> = ({
           </Sequence>
         );
       })}
-      {repeats(active, captions, now) ||
-      (active.type !== "speaker" && active.captions === false) ? null : (
-        <Captions
-          pages={captions}
-          onVideo={
-            place === "full" ||
-            (place === "half" && !vertical)
-          }
-          underVideo={place === "half" && !vertical}
-        />
-      )}
+      <Captions
+        pages={captions}
+        onVideo={place === "full" || (place === "half" && !vertical)}
+        underVideo={place === "half" && !vertical}
+      />
       {hasAudio ? <Audio src={staticFile("audio.m4a")} /> : null}
     </AbsoluteFill>
   );

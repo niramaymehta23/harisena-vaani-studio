@@ -38,11 +38,13 @@ export type PunchScene = Graphic & {
   type: "punch";
   text: string;
   sub?: string;
+  emphasis?: string[];
 };
 export type QuoteScene = Graphic & {
   type: "quote";
   text: string;
   emphasis?: string[];
+  sub?: string; // who said it
 };
 export type CompareScene = Graphic & {
   type: "compare";
@@ -74,6 +76,7 @@ export type EndScene = Graphic & {
   type: "end";
   text: string;
   sub?: string;
+  emphasis?: string[];
 };
 
 // A full-screen illustrated moment: a setting drawn in layers, a hero object under light, and the moment's words.

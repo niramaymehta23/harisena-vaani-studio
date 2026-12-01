@@ -99,11 +99,14 @@ const SKIES: Record<string, Stroke[]> = {
     { d: hatch(50, 52, 22, 20, 9), colour: YELLOW, width: 5 },
     { d: "M 27 88 L 50 12 L 74 87 L 12 40 L 89 39 L 25 90" },
   ],
-  heart: [
-    { d: hatch(50, 47, 30, 26, 13), colour: CORAL, width: 5 },
+  balloon: [
+    { d: hatch(50, 38, 26, 26, 12), colour: GREEN, width: 5 },
+    { d: hatch(50, 89, 6, 4, 4), colour: YELLOW, width: 4 },
     {
-      d: "M 50 84 C 20 62 8 44 17 29 C 27 13 46 21 50 37 C 54 21 75 12 83 29 C 91 45 78 62 49 85",
+      d: "M 50 8 C 74 8 84 28 80 44 C 76 58 62 66 58 72 L 42 72 C 38 66 24 58 20 44 C 16 28 26 8 52 9",
     },
+    { d: "M 50 9 C 40 28 40 54 46 72 M 50 9 C 60 28 60 54 54 72" },
+    { d: "M 43 73 L 45 84 M 57 73 L 55 84 M 43 84 L 57 84 L 56 95 L 44 95 Z" },
   ],
   kite: [
     { d: hatch(50, 36, 22, 24, 10), colour: CORAL, width: 5 },
@@ -243,6 +246,9 @@ const Page: React.FC<{
   const unit = Math.min(width, height) / 1080;
   const vertical = height > width;
   const spots = vertical ? SPOTS.vertical : SPOTS.wide;
+  // In a Short's split the photo is taped up just under the sky, so the sky doodles rise, shrink a little and draw in
+  // towards the middle, clear of the tape at the photo's corners.
+  const lift = vertical ? hide : 0;
   const pick = (kinds: Record<string, Stroke[]>, k: number) => {
     const names = Object.keys(kinds);
     return kinds[names[(beat * 2 + k) % names.length]];
@@ -264,9 +270,9 @@ const Page: React.FC<{
         >
           <Doodle
             strokes={strokes}
-            x={x * width}
-            y={y * height}
-            size={size * unit}
+            x={(k < 7 ? x + (0.5 - x) * 0.37 * lift : x) * width}
+            y={(k < 7 ? y + (0.064 - y) * lift : y) * height}
+            size={size * unit * (k < 7 ? 1 - 0.18 * lift : 1)}
             at={at - (k % 7) * 3}
             turn={
               (rand(beat * 5 + k) - 0.5) * 8 + Math.sin(frame / 22 + k) * 1.2
@@ -286,10 +292,11 @@ const Doodles: React.FC<Moment & { ground?: boolean }> = ({
   ground = true,
 }) => {
   const { width, height } = useVideoConfig();
-  const unit = Math.min(width, height) / 1080;
   const vertical = height > width;
   const gone = interpolate(beatFrame, [0, 7], [1, 0], clamp);
-  const floor = height - (vertical ? 92 : 22) * unit;
+  // A Short's bottom is covered by the platform's own title and buttons, so the scenery along the ground is left to
+  // the long clips, where it stands clear in the bottom corners.
+  const scenery = ground && !vertical;
   return (
     <svg
       width={width}
@@ -304,7 +311,7 @@ const Doodles: React.FC<Moment & { ground?: boolean }> = ({
               at={99}
               frame={frame}
               hide={split}
-              ground={ground}
+              ground={scenery}
             />
           </g>
         ) : null}
@@ -313,36 +320,8 @@ const Doodles: React.FC<Moment & { ground?: boolean }> = ({
           at={beat === 0 ? beatFrame + 99 : beatFrame}
           frame={frame}
           hide={split}
-          ground={ground}
+          ground={scenery}
         />
-        {vertical && ground ? (
-          <path
-            d={`M ${46 * unit} ${floor} C ${width * 0.2} ${floor - 12 * unit} ${width * 0.36} ${floor + 10 * unit} ${width * 0.52} ${floor} S ${width * 0.84} ${floor - 8 * unit} ${width - 40 * unit} ${floor + 2 * unit}`}
-            fill="none"
-            stroke={look.ink}
-            strokeOpacity={0.75}
-            strokeWidth={3.4 * unit}
-            strokeLinecap="round"
-          />
-        ) : null}
-        {vertical && ground
-          ? Array.from({ length: 26 }, (_, i) => {
-              const x = (0.06 + rand(i) * 0.9) * width;
-              const y = floor + (16 + rand(i + 40) * 44) * unit;
-              const s = (12 + rand(i + 80) * 10) * unit;
-              return (
-                <path
-                  key={i}
-                  d={`M ${x - s} ${y - s} L ${x - s * 0.4} ${y} L ${x} ${y - s * 1.2} L ${x + s * 0.4} ${y} L ${x + s} ${y - s}`}
-                  fill="none"
-                  stroke={GREEN}
-                  strokeWidth={3.4 * unit}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              );
-            })
-          : null}
       </g>
     </svg>
   );
@@ -480,12 +459,13 @@ const Backdrop: React.FC<BeatProps> = (props) => {
   );
 };
 
-// What a picture scene keeps of the page: the spiral and the doodles up in the sky.
+// What a picture scene keeps of the page: the spiral, and in a wide frame the doodles up in the sky. A Short's sky
+// doodles sat across the scene's own scalloped sky.
 const Front: React.FC<Moment> = (moment) => {
   const { width, height } = useVideoConfig();
   return (
     <AbsoluteFill>
-      <Doodles {...moment} ground={false} />
+      {width > height ? <Doodles {...moment} ground={false} /> : null}
       <Rings width={width} unit={Math.min(width, height) / 1080} />
     </AbsoluteFill>
   );
@@ -707,7 +687,7 @@ export const sketchbook: Manner = {
       background: `${marker} 0 50% / ${wipe}% 100% no-repeat`,
       boxDecorationBreak: "clone",
       WebkitBoxDecorationBreak: "clone",
-      padding: "0.04em 0.08em 0.1em 0.22em",
+      padding: "0.04em 0.26em 0.1em", // even at both ends, so the line centres
     }),
   },
   Sticker: ({ size, colour, mark }) => (
@@ -759,7 +739,8 @@ export const sketchbook: Manner = {
   picture: (size) =>
     `drop-shadow(0 ${size * 0.02}px ${size * 0.03}px rgba(45,53,80,0.24))`,
   video: {
-    vertical: { side: 62, top: 214, bottom: 26 },
+    // the photo is taped across the margin line, so it reads as stuck over it, not as just missing it
+    vertical: { side: 40, top: 214, bottom: 26 },
     wide: { side: 78, top: 108, bottom: 42 },
     frame: (u, framed) => ({
       border: `${13 * u * framed}px solid ${PAPER}`,
@@ -769,22 +750,25 @@ export const sketchbook: Manner = {
     Over: Tape,
   },
   accents: {
-    colours: [RED, BLUE, GREEN, "#eab43c"],
+    // never red: that is the colour of the emphasised words they sit beside
+    colours: [BLUE, GREEN, "#eab43c"],
     Shape,
+    // small, and kept to the outer edge of the page, well clear of the text
     slots: {
       vertical: [
-        [0.034, 0.3],
-        [0.966, 0.36],
-        [0.034, 0.62],
-        [0.966, 0.66],
+        [0.026, 0.3],
+        [0.974, 0.36],
+        [0.026, 0.62],
+        [0.974, 0.66],
       ],
+      // off the middle band, where a line of text beside them read as trailing into them
       wide: [
         [0.032, 0.5],
-        [0.968, 0.46],
-        [0.968, 0.7],
+        [0.968, 0.3],
+        [0.968, 0.74],
       ],
     },
-    size: [52, 68],
+    size: [38, 46],
     spin: 0.6,
   },
   scenery: {

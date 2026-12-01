@@ -727,7 +727,7 @@ export const clay: Manner = {
       boxShadow: `${puffy("0.1em", "rgba(190,118,22,0.42)")}, 0.03em 0.09em 0.16em rgba(74,59,82,0.24)`,
       boxDecorationBreak: "clone",
       WebkitBoxDecorationBreak: "clone",
-      padding: "0.1em 0.16em 0.14em 0.34em",
+      padding: "0.1em 0.36em 0.14em", // even at both ends, so the line centres
       opacity: Math.min(1, wipe / 45),
     }),
   },

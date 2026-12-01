@@ -47,7 +47,7 @@ INSTAGRAM_LIMIT = 2200
 SCENES = {
     "hook": {"required": {"headline": 70}, "optional": {"kicker": 30}},
     "punch": {"required": {"text": 32}, "optional": {"sub": 50}},
-    "quote": {"required": {"text": 130}, "optional": {}},
+    "quote": {"required": {"text": 130}, "optional": {"sub": 40}},
     "compare": {"required": {"title": 50}, "optional": {}, "rows": (2, 5, 26)},
     "list": {"required": {"title": 50}, "optional": {}, "items": (2, 5, 52)},
     "agna": {"required": {"text": 90}, "optional": {"label": 20}},
@@ -343,6 +343,9 @@ def clip_words(words: list[dict], clip: dict) -> list[dict]:
     return timed
 
 
+MIN_PAGE_SECONDS = 1.0  # the shortest a caption page stays up, when the pause after it leaves room
+
+
 def caption_pages(
     words: list[dict], start: float, end: float, max_chars: int, span: tuple[float, float] | None = None
 ) -> list[dict]:
@@ -352,6 +355,14 @@ def caption_pages(
     inside = piece_words(words, start, end, span)
     pages: list[list[dict]] = [[]]
     for word in inside:
+        # a long silence always ends the page, so no caption is up seconds before its words are said; a small word that
+        # leans on the next one ("just | an hour") goes over with it
+        if pages[-1] and word["start"] - pages[-1][-1]["end"] >= LINE_GAP_SECONDS:
+            ending = pages[-1]
+            carried = []
+            while len(ending) > 1 and ending[-1]["text"].lower().strip("\"'“”‘’") in HANGING_WORDS:
+                carried.insert(0, ending.pop())
+            pages.append(carried)
         page = pages[-1]
         size = sum(len(w["text"]) + 1 for w in page)
         if page and size + len(word["text"]) > max_chars:
@@ -369,7 +380,21 @@ def caption_pages(
                 """A page may not end on a word that leans on the next one ("just an | hour")."""
                 return page[at - 1]["text"].lower().strip("\"'“”‘’") in HANGING_WORDS
 
-            cut = next((at for at in range(len(page) - 1, 0, -1) if good(at, comma)), None)
+            def finishes(at: int, test) -> bool:
+                """The sentence's last word doesn't fit: break earlier, so the rest of the sentence ends on the next
+                page with it, instead of a page that starts with the word and runs on into the next sentence."""
+                rest = sum(len(w["text"]) + 1 for w in page[at:]) + len(word["text"])
+                kept = sum(len(w["text"]) + 1 for w in page[:at])
+                return rest <= max_chars and kept >= max_chars // 4 and test(at)
+
+            cut = None
+            if ends_sentence(word["text"]):
+                for test in (comma, lambda at: pause(at) and not loose(at)):
+                    cut = next((at for at in range(len(page) - 1, 0, -1) if finishes(at, test)), None)
+                    if cut is not None:
+                        break
+            if cut is None:
+                cut = next((at for at in range(len(page) - 1, 0, -1) if good(at, comma)), None)
             if cut is None:
                 cut = next((at for at in range(len(page) - 1, 0, -1) if good(at, pause) and not loose(at)), None)
             if cut is None:
@@ -394,6 +419,11 @@ def caption_pages(
     for current, following in zip(result, result[1:]):
         if following["from"] - current["to"] < 0.6:
             current["to"] = following["from"]
+    # a page cut short by a long pause ("Sitting", then silence) stays up long enough to read, as far as the pause allows
+    for index, current in enumerate(result):
+        limit = result[index + 1]["from"] if index + 1 < len(result) else round(end - start, 3)
+        if current["to"] - current["from"] < MIN_PAGE_SECONDS:
+            current["to"] = round(min(current["from"] + MIN_PAGE_SECONDS, limit), 3)
     return result
 
 
@@ -924,6 +954,11 @@ def check_storyboard(board: object, clip: dict, motions: dict[str, Path] | None 
         words = str(scene.get("headline") or scene.get("text") or "").casefold()
         if not isinstance(emphasis, list) or any(str(e).casefold() not in words for e in emphasis):
             errors.append(f"{name}: every emphasis word must appear in its text.")
+        if kind == "quote" and any(mark in str(scene.get("text") or "") for mark in '"“”'):
+            warnings.append(
+                f"{name}: the card draws its own big quote mark, so its text needs none of its own. Put only the "
+                "spoken words in it, without narration such as 'she said:'."
+            )
     if scenes and isinstance(scenes[-1], dict) and abs(expected - clip["duration"]) > 0.05:
         errors.append(f"The last scene ends at {expected}, but the clip is {clip['duration']} seconds long.")
     for join in clip.get("joins", []):
@@ -1409,6 +1444,12 @@ def load_board(folder: Path, number: int) -> tuple[Path, dict, dict, list[str]]:
     return target, clip, board, warnings
 
 
+def clip_word_times(target: Path) -> list[dict] | None:
+    """The clip's words with the moment each is said, when prepare has written them."""
+    path = target / "words.json"
+    return read_json(path) if path.exists() else None
+
+
 def write_props(folder: Path, target: Path, clip: dict, board: dict) -> Path:
     files = motion_files(folder)
     props = {
@@ -1419,7 +1460,7 @@ def write_props(folder: Path, target: Path, clip: dict, board: dict) -> Path:
         "hasVideo": clip["has_video"],
         "style": board["style"],
         "scenes": board["scenes"],
-        "captions": read_json(target / "captions.json"),
+        "captions": shown_captions(board["scenes"], read_json(target / "captions.json"), clip_word_times(target)),
         "pictures": sorted(board.get("pictures") or {}),
         "motions": {name: read_motion(files[name]) for name in sorted(set(board.get("motions") or []))},
         "joins": clip.get("joins") or [],
@@ -1432,6 +1473,143 @@ def write_props(folder: Path, target: Path, clip: dict, board: dict) -> Path:
     return path
 
 
+# ---- Which captions show -----------------------------------------------------------------------------------------
+
+CAPTION_FLASH_SECONDS = 1.0  # a caption that would show for less than this around a graphic repeating it is dropped
+CAPTION_SMALL_WORDS = frozenset(
+    "the and but for not you your are was were has had his her its our their this that with from into than then they "
+    "them what when who how why all any can will just".split()
+)
+NUMBER_WORDS = {
+    word: str(number)
+    for number, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+        "seventeen eighteen nineteen twenty".split()
+    )
+} | {"thirty": "30", "forty": "40", "fifty": "50", "hundred": "100", "thousand": "1000", "half": "½"}
+
+
+def caption_tokens(text: str) -> list[str]:
+    """The words of a caption or a graphic, compared as a viewer reads them: case and punctuation aside, and numbers
+    the same whether spelled out or written ("two and a half" and "2½" share 2 and ½)."""
+    text = re.sub(r"(\d)\.5\b", r"\1 ½", text.lower())
+    text = re.sub(r"(\d)½", r"\1 ½", text)
+    return [NUMBER_WORDS.get(word, word) for word in re.sub(r"[^\w\s'’-]|_", " ", text).split()]
+
+
+def _meaningful(word: str) -> bool:
+    return word.isdigit() or word == "½" or (len(word) > 2 and word not in CAPTION_SMALL_WORDS)
+
+
+def _graphic_words(scene: dict) -> set[str]:
+    """Every word a graphic shows."""
+    parts = [str(scene.get(field) or "") for field in ("headline", "text", "title", "sub", "kicker", "stamp")]
+    parts += [str(row.get(side) or "") for row in scene.get("rows") or [] for side in ("left", "right")]
+    parts += [str(item.get("text") or "") for field in ("items", "lines", "chips") for item in scene.get(field) or []]
+    return set(caption_tokens(" ".join(parts)))
+
+
+def _big_words(text: str) -> list[str]:
+    """The words that carry a line's meaning; all of them when it is only small words ("Who are you?")."""
+    words = caption_tokens(text)
+    return [word for word in words if _meaningful(word)] or words
+
+
+def _says(page_words: list[str], text: str) -> bool:
+    """Whether a caption says most of a line's big words."""
+    big, heard = _big_words(text), set(page_words)
+    return bool(big) and sum(word in heard for word in big) / len(big) >= 0.6
+
+
+def _sentence_pages(scene: dict, pages: list[dict], near: list[int]) -> set[int]:
+    """The pages that together say the graphic's sentence, when it runs over several of them. Each of the graphic's big
+    words is matched once, in the order he says them, so a later sentence reusing a word isn't caught."""
+    big = _big_words(str(scene.get("headline") or scene.get("text") or ""))
+    left: dict[str, int] = {}
+    for word in big:
+        left[word] = left.get(word, 0) + 1
+    credit: dict[int, int] = {}
+    for index in near:
+        for word in caption_tokens(pages[index]["text"]):
+            if left.get(word):
+                left[word] -= 1
+                credit[index] = credit.get(index, 0) + 1
+    if not big or sum(credit.values()) / len(big) < 0.6:
+        return set()
+    return {
+        index
+        for index, count in credit.items()
+        if count >= 2 or count == sum(_meaningful(w) for w in caption_tokens(pages[index]["text"]))
+    }
+
+
+def _said_between(words: list[dict], begin: float, end: float) -> str:
+    """The words said from begin until end, with a quote mark dropped when its partner is outside the piece."""
+    text = " ".join(str(w["text"]) for w in words if begin - 0.01 <= w["at"] < end)
+    if text.count('"') % 2:
+        text = text.replace('"', "")
+    if text.count("“") != text.count("”"):
+        text = text.replace("“", "").replace("”", "")
+    return text.strip()
+
+
+def shown_captions(scenes: list[dict], pages: list[dict], words: list[dict] | None = None) -> list[dict]:
+    """The caption pages as they show under the storyboard's graphics. A caption steps aside while the graphic on
+    screen shows the same words: when most of the caption is on the graphic, when the caption says the graphic's big
+    words (on one page or over several), or when a chip that is up says what the caption says. Never during a speaker
+    scene, and always during a scene set to show no captions. What is left of a page beside such a graphic shows only
+    if it lasts long enough to read, so nothing flashes up for half a second, and, given the clip's word times, it
+    shows only the words said while it is up ("Then the girl said," and then the card with her words)."""
+    graphics = [s for s in scenes if s.get("type") != "speaker"]
+    near = {
+        id(scene): [i for i, p in enumerate(pages) if p["from"] < scene["to"] and p["to"] > scene["from"]]
+        for scene in graphics
+    }
+    sentences = {id(scene): _sentence_pages(scene, pages, near[id(scene)]) for scene in graphics}
+    pieces = []
+    for index, page in enumerate(pages):
+        said = caption_tokens(page["text"])
+        hidden: list[tuple[float, float]] = []
+        for scene in graphics:
+            low, high = max(page["from"], scene["from"]), min(page["to"], scene["to"])
+            if low >= high:
+                continue
+            on_graphic = _graphic_words(scene)
+            if (
+                scene.get("captions") is False
+                or (said and sum(word in on_graphic for word in said) / len(said) >= 0.75)
+                or _says(said, str(scene.get("headline") or scene.get("text") or ""))
+                or (scene.get("type") == "picture" and _says(said, str(scene.get("title") or "")))
+                or index in sentences[id(scene)]
+            ):
+                hidden.append((low, high))
+                continue
+            # a chip, a story line or a list item says it from the moment it is up
+            for item in [*(scene.get("chips") or []), *(scene.get("lines") or []), *(scene.get("items") or [])]:
+                if not isinstance(item, dict):
+                    continue
+                up = max(low, item.get("at", low))
+                if up < high and _says(said, str(item.get("text") or "")):
+                    hidden.append((up, high))
+        at, visible = page["from"], []
+        for low, high in sorted(hidden):
+            if low > at:
+                visible.append((at, low))
+            at = max(at, high)
+        if at < page["to"]:
+            visible.append((at, page["to"]))
+        if not hidden:
+            pieces.append(page)
+            continue
+        for low, high in visible:
+            if high - low < CAPTION_FLASH_SECONDS:
+                continue
+            text = _said_between(words, low, high) if words else page["text"]
+            if text:
+                pieces.append({**page, "text": text, "from": round(low, 3), "to": round(high, 3)})
+    return pieces
+
+
 def remotion(command: list[str]) -> None:
     if not (REMOTION / "node_modules").exists():
         raise StudioError(f"Remotion isn't installed. Run: cd {REMOTION} && npm install")
@@ -1442,6 +1620,7 @@ def remotion(command: list[str]) -> None:
 
 GRAPHIC_LEAD_SECONDS = 0.15  # a graphic appears this much before its first word, as he starts to say it
 EARLY_GRAPHIC_SECONDS = 1.0  # the check warns when a graphic is up this long before its words are said
+JOIN_COVER_SECONDS = 0.5  # a graphic covering a join comes up at least this long before it, so the cut is blurred away
 
 
 def _tokens(text: str) -> list[str]:
@@ -1473,10 +1652,14 @@ def spoken_at(phrase: str, words: list[dict], low: float, high: float, near: flo
     return min((when for score, when in found if score >= best - 1e-9), key=lambda when: abs(when - (near or low)))
 
 
-def align_graphics(board: dict, words: list[dict], duration: float) -> list[str]:
+def align_graphics(
+    board: dict, words: list[dict], duration: float, joins: list[float] = (), min_hold: float = 4.0
+) -> list[str]:
     """Move each graphic to start as he says its words, and each table row, list item or story line to appear as it
-    is said. A graphic moved later leaves its old start to the speaker, so the graphic before it doesn't overstay.
-    Returns what moved."""
+    is said. A graphic moved later leaves its old start to the speaker when that is long enough to be a layout of its
+    own (`min_hold`), so the graphic before it doesn't overstay; a shorter gap stays with the scene before, because a
+    cut to him for a second or two and straight back reads as a jump. A full-screen graphic covering a join (`joins`)
+    never moves past it, or the jump in his video would show. Returns what moved."""
     scenes, moved = board["scenes"], []
     index = 1
     while index < len(scenes):
@@ -1485,6 +1668,10 @@ def align_graphics(board: dict, words: list[dict], duration: float) -> list[str]
             said = spoken_at(scene_phrase(scene), words, scene["from"] - 8, scene["to"] + 4, scene["from"])
             if said is not None:
                 target = max(round(said - GRAPHIC_LEAD_SECONDS, 2), before["from"] + MIN_SCENE_SECONDS)
+                if scene.get("layout", "full") == "full":
+                    covered = [j for j in joins if scene["from"] <= j < target + JOIN_COVER_SECONDS]
+                    if covered:
+                        target = min(target, max(scene["from"], round(min(covered) - JOIN_COVER_SECONDS, 2)))
                 after = scenes[index + 1] if index + 1 < len(scenes) else None
                 # moving later, the graphic keeps its length: the speaker after it gives up the time
                 stretch = target > scene["from"] and after is not None and after["type"] == "speaker"
@@ -1497,7 +1684,7 @@ def align_graphics(board: dict, words: list[dict], duration: float) -> list[str]
                     later = target - scene["from"]
                     if stretch:
                         scene["to"] = after["from"] = round(min(scene["to"] + later, end), 2)
-                    if later >= MIN_SCENE_SECONDS and before["type"] != "speaker":
+                    if later >= max(min_hold, MIN_SCENE_SECONDS) and before["type"] != "speaker":
                         scenes.insert(index, {"type": "speaker", "from": scene["from"], "to": target})
                         index += 1
                     else:
@@ -1539,7 +1726,8 @@ def cmd_align(args) -> None:
         clip, board = read_json(target / "clip.json"), read_json(target / "storyboard.json")
         if not (target / "words.json").exists():
             raise StudioError(f"Clip {number} has no words.json yet. Run prepare again.")
-        moved = align_graphics(board, read_json(target / "words.json"), clip["duration"])
+        hold = MIN_LAYOUT_SECONDS.get(clip["format"], MIN_LAYOUT_SECONDS["short"])
+        moved = align_graphics(board, read_json(target / "words.json"), clip["duration"], clip.get("joins", []), hold)
         write_json(target / "storyboard.json", board)
         print(f"Clip {number}: {len(moved)} graphic{'s' if len(moved) != 1 else ''} moved to their words")
         for line in moved:

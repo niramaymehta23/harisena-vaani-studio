@@ -677,7 +677,7 @@ export const riso: Manner = {
       backgroundSize: `${wipe}% 100%`,
       boxDecorationBreak: "clone",
       WebkitBoxDecorationBreak: "clone",
-      padding: "0.08em 0.1em 0.12em 0.24em",
+      padding: "0.08em 0.28em 0.12em", // even at both ends, so the line centres
       filter: `drop-shadow(0.07em 0.08em 0 ${AQUA})`,
     }),
   },

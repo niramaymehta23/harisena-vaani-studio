@@ -80,6 +80,8 @@ export type Font = {
   tracking?: string;
   wide?: number; // average width of a character in ems, so headlines can be kept inside the frame
   scale?: number; // how much bigger an emphasised word is drawn, so a lighter accent face matches the headline
+  hot?: number; // how much bigger again inside big text, so the emphasised words stand out from the rest
+  heavy?: string; // a stroke round each letter of an emphasised word, for a face with only one light weight
   lining?: boolean; // even, full-height numerals from a face whose own numerals rise and fall ("1,000" read "1,ooo")
 };
 
@@ -435,7 +437,13 @@ export const LOOKS: Record<LookName, Look> = {
       tracking: "-0.02em",
       wide: 0.62,
     },
-    flair: { family: caveatBrush, weight: 400, scale: 1.16 },
+    flair: {
+      family: caveatBrush,
+      weight: 400,
+      scale: 1.16,
+      hot: 1.22,
+      heavy: "0.055em",
+    },
     body: { family: shantell, weight: 700, tracking: "-0.015em" },
     label: { family: shantell, weight: 700, upper: true, tracking: "0.1em" },
     caption: { family: nunito, weight: 800, tracking: "-0.005em" },
