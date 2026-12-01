@@ -40,14 +40,23 @@ export const frameGeometry = (width: number, height: number) => {
   const half: Rect = vertical
     ? { x: 0, y: 0, w: width, h: 760 }
     : { x: 0, y: 0, w: width / 2, h: height };
+  // The speaker full screen. In a Short the wide video would have to be cropped to a third of its width to fill the
+  // frame, which is far too close, so it sits in a tall band instead, with a blurred copy of itself around it. The band
+  // stops high enough to leave his caption room to sit centred under it (captionSpace).
+  const stage: Rect = vertical
+    ? { x: 46, y: 200, w: width - 92, h: 1000 }
+    : full;
   return {
     vertical,
     unit,
     full,
     half,
-    // The speaker full screen. In a Short the wide video would have to be cropped to a third of its width to fill the
-    // frame, which is far too close, so it sits in a tall band instead, with a blurred copy of itself around it.
-    stage: vertical ? { x: 46, y: 200, w: width - 92, h: 1120 } : full,
+    stage,
+    // In a Short, the open space under his video while he is on screen alone: from the video's bottom to the top of the
+    // platform's title. His caption sits centred in it, clear of the video, never against it.
+    captionSpace: vertical
+      ? { top: stage.y + stage.h, bottom: height * SHORTS_RAIL.bottom }
+      : null,
     // The video's place when no video is on screen: the half, moved out of the frame.
     hidden: vertical
       ? { ...half, y: -half.h - 40 }
