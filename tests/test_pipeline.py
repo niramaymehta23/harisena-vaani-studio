@@ -137,7 +137,7 @@ class TestWorkflow(unittest.TestCase):
             json.dumps(
                 {
                     "corrections": [
-                        {"id": "a", "heard": "નીરમય", "correct": "નિરામય", "mode": "always"},
+                        {"id": "a", "heard": "સુરેસ", "correct": "સુરેશ", "mode": "always"},
                         {"id": "b", "heard": "આવ્યો", "correct": "આવી"},  # no mode: only suggested
                     ]
                 }
@@ -149,7 +149,7 @@ class TestWorkflow(unittest.TestCase):
 
         class Backend:
             def transcribe(self, samples, start, end, mode):
-                return {"start": start, "end": end, "text": "હું નીરમય." if start == 0 else "આવ્યો નીરમય"}
+                return {"start": start, "end": end, "text": "હું સુરેસ." if start == 0 else "આવ્યો સુરેસ"}
 
         with (
             patch("transcriber.speech.cli.choose_device", return_value="cpu"),
@@ -157,13 +157,13 @@ class TestWorkflow(unittest.TestCase):
         ):
             txt, data, _ = run(build_parser().parse_args(argv + ["--dictionary", str(dictionary)]))
         # The full stop the recognizer put at the cut is gone before the dictionary runs.
-        self.assertEqual(txt.read_text(encoding="utf-8").strip(), "હું નિરામય આવ્યો નિરામય")
+        self.assertEqual(txt.read_text(encoding="utf-8").strip(), "હું સુરેશ આવ્યો સુરેશ")
         segments = json.loads(data.read_text(encoding="utf-8"))["segments"]
-        self.assertEqual(segments[0]["fixes"], [{"start": 1, "end": 2, "heard": "નીરમય", "rule": "a"}])
+        self.assertEqual(segments[0]["fixes"], [{"start": 1, "end": 2, "heard": "સુરેસ", "rule": "a"}])
         self.assertEqual(
             segments[1]["suggestions"], [{"start": 0, "end": 1, "correct": "આવી", "correct_gujlish": "", "rule": "b"}]
         )
-        self.assertIn("નિરામય", txt.with_suffix(".srt").read_text(encoding="utf-8"))
+        self.assertIn("સુરેશ", txt.with_suffix(".srt").read_text(encoding="utf-8"))
 
     def test_reset_discards_the_old_matching_checkpoint(self):
         transcripts = self.root / "transcripts"

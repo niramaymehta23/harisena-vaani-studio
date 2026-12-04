@@ -25,11 +25,11 @@ def rule(heard, correct, id="r1", mode="always"):
 
 class TestApplyCorrections(unittest.TestCase):
     def test_replaces_words_and_keeps_punctuation(self):
-        segments = [{"text": "નીરમય, આજે નીરમય."}]
-        self.assertEqual(apply_corrections(segments, [rule("નીરમય", "નિરામય")]), (2, 0))
-        self.assertEqual(segments[0]["text"], "નિરામય, આજે નિરામય.")
+        segments = [{"text": "સુરેસ, આજે સુરેસ."}]
+        self.assertEqual(apply_corrections(segments, [rule("સુરેસ", "સુરેશ")]), (2, 0))
+        self.assertEqual(segments[0]["text"], "સુરેશ, આજે સુરેશ.")
         self.assertEqual(
-            [(f["start"], f["end"], f["heard"]) for f in segments[0]["fixes"]], [(0, 1, "નીરમય,"), (2, 3, "નીરમય.")]
+            [(f["start"], f["end"], f["heard"]) for f in segments[0]["fixes"]], [(0, 1, "સુરેસ,"), (2, 3, "સુરેસ.")]
         )
 
     def test_longest_phrase_wins_and_fix_ranges_follow_the_new_words(self):
@@ -136,11 +136,11 @@ class TestEdits(unittest.TestCase):
 
     def test_replace_everywhere_keeps_gujlish_and_fixes_in_step(self):
         segments = [
-            {"text": "નીરમય આવ્યો, નીરમય!", "fixes": [{"start": 1, "end": 2, "heard": "x", "rule": "a"}]},
-            {"text": "હા નીરમય"},
+            {"text": "સુરેસ આવ્યો, સુરેસ!", "fixes": [{"start": 1, "end": 2, "heard": "x", "rule": "a"}]},
+            {"text": "હા સુરેસ"},
         ]
-        gujlish = [["nirmay", "aavyo,", "nirmay!"], ["ha", "nirmay"]]
-        places = matches(segments, "નીરમય")
+        gujlish = [["sures", "aavyo,", "sures!"], ["ha", "sures"]]
+        places = matches(segments, "સુરેસ")
         self.assertEqual(places, [(0, 0), (0, 2), (1, 1)])
         latin = replace_words(segments, gujlish, places, 1, "નિ રામય", "ni ramay")
         self.assertEqual(latin, ["ni", "ramay"])

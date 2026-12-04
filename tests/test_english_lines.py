@@ -17,27 +17,27 @@ class TestEnglishLines(unittest.TestCase):
         data["segments"].insert(1, {"start": 4, "end": 4, "text": " "})
         self.json.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         english = {"kind": "translation", "segments": [
-            {"start": 0, "end": 4, "source": "નીરમય આવ્યો, નીરમય!", "text": "Nirmay came, Nirmay!"},
-            {"start": 4, "end": 6, "source": "હા નીરમય", "text": "Yes Nirmay"},
+            {"start": 0, "end": 4, "source": "સુરેસ આવ્યો, સુરેસ!", "text": "Sures came, Sures!"},
+            {"start": 4, "end": 6, "source": "હા સુરેસ", "text": "Yes Sures"},
         ]}  # fmt: skip
         (self.run_dir / "talk.flex.en.json").write_text(json.dumps(english, ensure_ascii=False), encoding="utf-8")
-        (self.run_dir / "talk.flex.en.txt").write_text("Nirmay came", encoding="utf-8")
-        self.assertEqual(self.status()["english_segments"], ["Nirmay came, Nirmay!", None, "Yes Nirmay"])
+        (self.run_dir / "talk.flex.en.txt").write_text("Sures came", encoding="utf-8")
+        self.assertEqual(self.status()["english_segments"], ["Sures came, Sures!", None, "Yes Sures"])
         # A sample translation covers only the first lines; the rest have no English.
         english["segments"] = english["segments"][:1]
         (self.run_dir / "talk.flex.en.json").write_text(json.dumps(english, ensure_ascii=False), encoding="utf-8")
-        self.assertEqual(self.status()["english_segments"], ["Nirmay came, Nirmay!", None, None])
+        self.assertEqual(self.status()["english_segments"], ["Sures came, Sures!", None, None])
 
     def test_history_names_the_furthest_finished_step(self):
         entry = lambda: self.client.get("/api/history").json[0]  # noqa: E731
         self.assertNotIn("translation", entry())
-        (self.run_dir / "talk.flex.en.txt").write_text("Nirmay came", encoding="utf-8")
+        (self.run_dir / "talk.flex.en.txt").write_text("Sures came", encoding="utf-8")
         self.assertEqual(entry()["translation"]["status"], "complete")
         (self.run_dir / "talk.flex.summary.md").write_text("# Talk\n", encoding="utf-8")
         self.assertEqual((entry()["summary"]["status"], "translation" in entry()), ("complete", False))
 
     def test_history_shows_the_english_when_the_summary_failed(self):
-        (self.run_dir / "talk.flex.en.txt").write_text("Nirmay came", encoding="utf-8")
+        (self.run_dir / "talk.flex.en.txt").write_text("Sures came", encoding="utf-8")
         self.app.extensions["asr_jobs"][self.job_id]["summary"] = {"status": "error", "message": "Gemini was busy."}
         entry = self.client.get("/api/history").json[0]
         self.assertEqual((entry["summary"]["status"], entry["translation"]["status"]), ("error", "complete"))

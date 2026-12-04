@@ -45,8 +45,8 @@ class TestSpellings(unittest.TestCase):
         self.assertEqual(COMMON["છે"], "che")
 
     def test_gujarati_options_put_known_words_first(self):
-        words = Transliterator(FakeEngine(), overrides={"નિરામય": "niramay"})
-        self.assertEqual(words.gujarati_options("Niramay"), ["નિરામય", "[niramay]"])
+        words = Transliterator(FakeEngine(), overrides={"સુરેશ": "suresh"})
+        self.assertEqual(words.gujarati_options("Suresh"), ["સુરેશ", "[suresh]"])
         self.assertEqual(words.gujarati_options("che"), ["છે", "[che]"])
         self.assertEqual(words.gujarati_options("kem che"), ["કેમ છે"])
         self.assertEqual(words.gujarati_options("123"), [])
