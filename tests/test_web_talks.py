@@ -4,6 +4,7 @@ Every signed-in browser lists and opens every talk. A talk's name is the one you
 gave it, else its file name; a name you gave always wins, and every device sees it at once."""
 
 import json
+import os
 import time
 import unicodedata
 from pathlib import Path
@@ -432,3 +433,100 @@ class TestNames(CatalogueBase):
                     fix.join(5)
                 self.assertEqual(answers["fix"].status_code, 404)
                 self.assertFalse(run_dir.exists())  # no transcript written back into the removed folder
+
+
+class TestRetentionAndRestarts(CatalogueBase):
+    """Talks past the retention period are removed as a delete removes them (delete_job), and a delete holds even when
+    the server stops before the talk's folder is gone."""
+
+    gone = TestNames.gone
+
+    def old_talk(self, number=1, **options):
+        return self.add_talk(number, run=f"20200101-120000-{number:06d}", **options)
+
+    def restart(self):
+        """A new server on the storage, once its first request has started it and its background check is done."""
+        self.start()
+        self.jobs()
+        self.join_reconcile()
+
+    def jobs(self) -> dict:
+        self.client.get("/health")  # the start: the talks are in the catalogue
+        return self.app.extensions["asr_jobs"]
+
+    def test_a_talk_with_work_under_way_is_left_for_a_later_sweep(self):
+        run_dir = self.old_talk()
+        self.start(retention_hours=24)
+        for job in self.jobs().values():
+            job["translation"] = {"status": "running"}
+        self.assertEqual(len(self.history()), 1)
+        self.assertTrue((run_dir / RUN_FILE).exists())
+
+    def test_the_sweep_waits_for_a_word_fix_being_saved(self):
+        run_dir = self.old_talk()
+        self.start(retention_hours=24)
+        (job_id,) = self.jobs()
+        save, saving, go_on = held_once(server.save_transcript, self.transcript(run_dir).name)
+        answers = {}
+        fix = {"segment": 0, "start": 1, "end": 2, "heard": "વાત", "correct": "કથા", "remember": False}
+        with patch("web.server.save_transcript", side_effect=save):
+            edit = Thread(target=lambda: answers.update(edit=self.client.post(f"/api/jobs/{job_id}/edit", json=fix)))
+            edit.start()
+            self.assertTrue(saving.wait(5))
+            sweep = Thread(target=lambda: answers.update(history=self.history(self.browser(STRANGER))))
+            sweep.start()
+            sweep.join(0.3)
+            self.assertTrue(sweep.is_alive())  # not while the fix is being written into the folder
+            go_on.set()
+            edit.join(5)
+            sweep.join(5)
+        self.assertEqual((answers["edit"].status_code, answers["history"]), (200, []))
+        self.assertFalse(run_dir.exists())
+
+    def test_a_recording_a_newer_talk_uses_is_kept(self):
+        old = self.old_talk(1)
+        new = self.add_talk(2, run=time.strftime("%Y%m%d-%H%M%S-000002"), meta={"recording": "talk001.wav"})
+        recording = self.recordings / "talk001.wav"
+        os.utime(recording, (0, 0))  # stored long ago, by the old talk
+        self.start(retention_hours=24)
+        self.jobs()
+        self.assertEqual([entry["run"] for entry in self.history()], [new.name])
+        self.assertFalse(old.exists())
+        self.assertTrue(recording.exists())
+
+    def test_a_delete_cut_short_by_a_restart_stays_deleted(self):
+        run_dir = self.add_talk(1)
+        self.start()
+        job_id = self.history()[0]["id"]
+        real = server.Thread
+
+        def no_removal(*args, target=None, **kwargs):
+            if getattr(target, "__name__", "") == "remove_run":
+                return real(target=lambda: None)  # the server stops before it removes the folder
+            return real(*args, target=target, **kwargs)
+
+        with patch("web.server.Thread", no_removal):
+            self.assertEqual(self.client.post(f"/api/jobs/{job_id}/delete").status_code, 200)
+        self.assertTrue((run_dir / RUN_FILE).exists())
+        self.restart()
+        self.assertEqual(self.history(), [])
+        self.assertTrue(self.gone(run_dir))  # the restart finishes the delete
+
+    def test_a_folder_a_removal_left_half_done_is_not_taken_back(self):
+        """A removal can stop part-way (a restart, a storage error). It marks the folder before it removes anything
+        and removes the mark last, so what it leaves is never a talk, whether the next start rebuilds its catalogue
+        from the folders or checks a saved one against them."""
+        for start in ("rebuilt", "checked"):
+            for left in ("the transcript", "everything"):
+                with self.subTest(start=start, left=left):
+                    self.use_new_storage()
+                    if start == "checked":
+                        self.start()
+                        self.jobs()  # saves its catalogue: no talks
+                    run_dir = self.add_talk(1)
+                    if left == "the transcript":
+                        (run_dir / RUN_FILE).unlink()
+                    (run_dir / server.DELETED_FILE).touch()
+                    self.restart()
+                    self.assertEqual(self.history(), [])
+                    self.assertFalse(run_dir.exists())  # the removal is finished

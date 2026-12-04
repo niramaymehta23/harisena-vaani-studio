@@ -84,6 +84,7 @@ HEX_ID = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"queued", "loading", "transcribing"}
 SWEEP_EVERY_SECONDS = 600
 RUN_FILE = ".run.json"  # the recording, its settings, and the steps still to finish
+DELETED_FILE = ".deleted"  # in a run folder being removed, which no start then takes for a run (remove_folder)
 MAX_RESUMES = 3  # restarts in a row after which cut-short work waits for you instead of resuming itself
 STOP_GRACE_SECONDS = 10  # a stopped worker is killed if it is still running after this
 WORD_PAD = 0.4  # seconds of audio played around words whose times are known (a little of the next word helps)
@@ -411,11 +412,47 @@ def holds_run(run_dir: Path) -> bool:
     names no recording and has nothing to resume."""
     with os.scandir(run_dir) as entries:
         names = {entry.name for entry in entries}
-    return (
+    return DELETED_FILE not in names and (
         RUN_FILE in names
         or any(name.endswith(".partial.json") for name in names)
         or any(name.endswith(".json") and f"{name[:-5]}.txt" in names for name in names)
     )
+
+
+def mark_deleted(run_dir: Path) -> None:
+    """Mark a run's folder as being removed, before anything in it is: whatever a removal cut short (a restart, a
+    storage error) leaves is then never taken for a run, and the next start finishes the removal."""
+    try:
+        (run_dir / DELETED_FILE).touch()
+    except OSError:
+        pass  # gone already, or the storage is failing: it is removed all the same
+
+
+def marked_deleted(run_dir: Path) -> bool:
+    return (run_dir / DELETED_FILE).exists()
+
+
+def remove_folder(run_dir: Path) -> None:
+    """Remove a run's folder, marked first (mark_deleted) and with the mark removed last."""
+    if not run_dir.is_dir():
+        return
+    mark_deleted(run_dir)
+    try:
+        with os.scandir(run_dir) as entries:
+            found = [(Path(entry.path), entry.is_dir(follow_symlinks=False)) for entry in entries]
+    except OSError:
+        found = []
+    for path, folder in found:
+        if path.name == DELETED_FILE:
+            continue
+        if folder:
+            shutil.rmtree(path, ignore_errors=True)
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass  # left to the rmtree below, as before
+    shutil.rmtree(run_dir, ignore_errors=True)
 
 
 def leftover(run_dir: Path, cutoff: float) -> bool:
@@ -789,7 +826,10 @@ def create_app(
     def load_run(run_dir: Path) -> dict | None:
         """A job record rebuilt from a run folder: finished, paused, or cut short by a restart. None when there is no
         run, or its RUN_FILE is there but can't be read just now: read without it, a run would lose its name and
-        which stored recording it uses (after a merge), and a later merge could remove that recording."""
+        which stored recording it uses (after a merge), and a later merge could remove that recording. None too for
+        a folder being removed (mark_deleted)."""
+        if marked_deleted(Path(run_dir)):
+            return None
         try:
             meta = json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
         except FileNotFoundError:
@@ -1018,8 +1058,8 @@ def create_app(
             if record:
                 with lock:
                     jobs.setdefault(record["id"], record)
-            elif leftover(run_dir, cutoff):
-                shutil.rmtree(run_dir, ignore_errors=True)
+            elif marked_deleted(run_dir) or leftover(run_dir, cutoff):
+                remove_folder(run_dir)  # a removal cut short is finished
         save_catalogue()
 
     def reconcile(root: Path) -> None:
@@ -1040,8 +1080,8 @@ def create_app(
                 continue
             record = load_run(run_dir)
             if record is None:
-                if leftover(run_dir, cutoff):
-                    shutil.rmtree(run_dir, ignore_errors=True)
+                if marked_deleted(run_dir) or leftover(run_dir, cutoff):
+                    remove_folder(run_dir)  # a removal cut short is finished
                 continue
             with lock:
                 added = str(run_dir) not in deleted and jobs.setdefault(job_id, record) is record
@@ -1165,41 +1205,57 @@ def create_app(
         update_meta(run_dir, change)
 
     def sweep():
-        """Delete runs and recordings older than the retention period (hosted sites)."""
+        """Delete the talks older than the retention period as a delete does (delete_job, remove_run): one with work
+        under way waits for a later sweep, no word fix or RUN_FILE write is under way as its folder goes, and its
+        recording goes only once no other talk uses it. Then stored recordings no talk uses, and pieces of uploads,
+        once older than the retention period too."""
         if not settings.retention_hours or time.time() - last_sweep[0] < SWEEP_EVERY_SECONDS:
             return
         last_sweep[0] = time.time()
         cutoff = datetime.now() - timedelta(hours=settings.retention_hours)
-        with lock:
-            busy = {job.get("run_dir") for job in jobs.values() if job.get("status") in ACTIVE}
-            busy |= {job.get("source") for job in jobs.values() if job.get("status") in ACTIVE}
-        removed = []
-        for run_dir in storage.TRANSCRIPTS.glob("*/*/*/"):
+        expired = []
+        for run_dir in run_dirs():
             try:
-                started_at = datetime.strptime(run_dir.name, "%Y%m%d-%H%M%S-%f")
+                if datetime.strptime(run_dir.name, "%Y%m%d-%H%M%S-%f") >= cutoff:
+                    continue
             except ValueError:
                 continue
-            if started_at < cutoff and str(run_dir) not in busy:
-                shutil.rmtree(run_dir, ignore_errors=True)
-                with lock:
-                    for job_id in [k for k, job in jobs.items() if job.get("run_dir") == str(run_dir)]:
-                        removed.append(jobs.pop(job_id))
-        for job in removed:
+            with lock:
+                job = jobs.get(run_id(run_dir))
+            expired.append(job or load_run(run_dir) or {"id": run_id(run_dir), "run_dir": str(run_dir)})
+        removing = []
+        with edit_lock, meta_lock, lock:
+            for record in expired:
+                job_id = record["id"]
+                job = jobs.get(job_id, record)
+                steps = [(job_id, step) for step in ("transcribe", *STAGES)]
+                if job.get("status") in ACTIVE or busy(job, *STAGES) or any(s in workers or s in tasks for s in steps):
+                    continue  # work under way: a later sweep removes it
+                jobs.pop(job_id, None)
+                deleted.add(job["run_dir"])
+                removing.append(job)
+        for job in removing:
+            mark_deleted(Path(job["run_dir"]))
             views.forget(job["run_dir"])
             searcher.forget(job["id"])
-        if removed:
+        if removing:
             save_catalogue()
+        for job in removing:
+            remove_run(job, [])
         for folder in [*storage.TRANSCRIPTS.glob("*/*/"), *storage.TRANSCRIPTS.glob("*/")]:
             try:
                 folder.rmdir()  # only succeeds once empty
             except OSError:
                 pass
-        for path in [*storage.RECORDINGS.glob("*"), *upload_folder().glob("*")]:
+        used = {job.get("source") for job in all_runs()}
+        # Hosted, kept while a run could not be read: it may use one (as remove_run).
+        recordings = storage.RECORDINGS.glob("*") if not settings.hosted or every_run_known() else []
+        for path in [*recordings, *upload_folder().glob("*")]:
             try:
                 old = datetime.fromtimestamp(path.stat().st_mtime) < cutoff
             except OSError:
                 continue
-            if old and path.is_file() and str(path) not in busy and not path.name.startswith("."):
+            if old and path.is_file() and str(path) not in used and not path.name.startswith("."):
                 path.unlink(missing_ok=True)
 
     def started_worker(job_id, step, worker):
@@ -1287,7 +1343,7 @@ def create_app(
                 code, logs = 1, [f"Error: Could not start the transcription job ({error})."]
         reason = finished_worker(job_id, "transcribe", token)
         if reason == "delete":
-            shutil.rmtree(run_dir, ignore_errors=True)  # in case it wrote after the folder was removed
+            remove_folder(run_dir)  # in case it wrote after the folder was removed
             return
         if not code and job.get("txt"):
             # The transcript is in, written here or by the GPU job, which has ended (run_remote returned).
@@ -1356,7 +1412,7 @@ def create_app(
             code, logs = 1, [f"Error: {error}"]
         reason = finished_worker(job_id, key, token)
         if reason == "delete":
-            shutil.rmtree(job["run_dir"], ignore_errors=True)
+            remove_folder(Path(job["run_dir"]))
             return False
         made = took_in(job)  # however it ended, it may have written files
         if key == "summary":
@@ -2032,7 +2088,7 @@ def create_app(
             except subprocess.TimeoutExpired:
                 pass
         run_dir = Path(job["run_dir"])
-        shutil.rmtree(run_dir, ignore_errors=True)
+        remove_folder(run_dir)
         for folder in (run_dir.parent, run_dir.parent.parent):
             try:
                 folder.rmdir()  # only succeeds once empty
@@ -2061,6 +2117,7 @@ def create_app(
                     stopping[(job_id, step)] = "delete"
                 if (job_id, step) in workers:
                     running.append(workers[(job_id, step)])
+        mark_deleted(Path(job["run_dir"]))  # before the catalogue drops it: a restart now cannot bring it back
         for worker in running:
             stop_worker(worker)
         views.forget(job["run_dir"])
