@@ -574,6 +574,9 @@ class TestRestarts(CatalogueBase):
         self.assertEqual(len(self.executor.tasks), 1)
 
     def test_changes_made_without_this_server_show_after_a_restart(self):
+        gemini = patch.dict("os.environ", {"GEMINI_API_KEY": "example-key"})  # the summary resumes only with Gemini
+        gemini.start()
+        self.addCleanup(gemini.stop)
         run_dir = self.add_talk(1)
         self.start()
         job_id = self.history()[0]["id"]

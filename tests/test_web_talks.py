@@ -530,3 +530,38 @@ class TestRetentionAndRestarts(CatalogueBase):
                     self.restart()
                     self.assertEqual(self.history(), [])
                     self.assertFalse(run_dir.exists())  # the removal is finished
+
+    def test_only_a_request_that_may_use_the_site_starts_its_work(self):
+        """A server's first request loads the talks and picks up the work a restart cut short. A visitor without the
+        password, or another site's page, must not set that off."""
+        self.add_talk(1, finished=False)  # a transcription a restart cut short
+        self.start(password=PASSWORD)
+        stranger = self.app.test_client()
+        for method, path, options in (
+            ("get", "/health", {}),
+            ("get", "/login", {}),
+            ("get", "/", {}),
+            ("get", "/api/history", {}),
+            ("post", "/login", {"data": {"password": "a guess"}}),
+            ("post", "/api/jobs", {"headers": {"Origin": "https://elsewhere.example"}}),
+        ):
+            getattr(stranger, method)(path, **options)
+        self.assertEqual(self.app.extensions["asr_jobs"], {})
+        self.assertEqual(self.executor.tasks, [])  # nothing resumed
+        owner = self.app.test_client()
+        self.assertEqual(owner.post("/login", data={"password": PASSWORD}).status_code, 302)
+        self.assertEqual(len(self.history(owner)), 1)
+        self.assertEqual(len(self.executor.tasks), 1)
+
+    def test_work_picked_up_after_a_restart_keeps_the_sites_rules(self):
+        """As when someone starts it: one transcription at a time on a hosted site, and Gemini only where allowed."""
+        self.add_talk(1, finished=False)
+        self.add_talk(2, finished=False)
+        self.add_talk(3, meta={"pending": ["translation", "gujlish"]})
+        self.start(allow_gemini=False)
+        jobs = sorted(self.jobs().values(), key=lambda job: job["run_dir"])
+        self.assertEqual(sorted(job["status"] for job in jobs[:2]), ["error", "queued"])  # the other waits for you
+        self.assertEqual(jobs[2]["translation"]["status"], "error")
+        self.assertIn("not enabled", jobs[2]["translation"]["message"])
+        self.assertEqual(jobs[2]["gujlish"]["status"], "queued")  # needs no Gemini
+        self.assertEqual(json.loads((Path(jobs[2]["run_dir"]) / RUN_FILE).read_text())["pending"], ["gujlish"])
