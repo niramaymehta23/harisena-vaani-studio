@@ -28,6 +28,7 @@ This deployment runs **Flex only** (`MODELS="flex"` in `deploy/config.sh`) for t
 | Translation and summaries | On when a Gemini key is stored (setup asks for it); Gemini runs on your API key | `VAANI_ALLOW_GEMINI` |
 | Search: finding words | Always | — |
 | Search: similar meaning and questions | With translation: on when a Gemini key is stored | `VAANI_ALLOW_GEMINI` |
+| Most requests sent to Gemini in a day (UTC) | No limit | `GEMINI_CALLS_PER_DAY` in `deploy/config.local.sh` |
 | Large uploads | Sent in 8 MB pieces, because Cloud Run caps one request at 32 MB | — |
 
 The site password is the account: everyone who signs in, on any device, sees, opens, renames and deletes the same talks, and **Sign out** (in Details) asks for the password again. Without a password, anyone with the address can. A browser's signed cookie only keeps a half-sent upload to that browser.

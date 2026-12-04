@@ -16,6 +16,7 @@ WEB_CPU="${WEB_CPU:-1}"                     # the website's CPU and memory (the 
 WEB_MEMORY="${WEB_MEMORY:-4Gi}"
 GPU_HOURS_PER_MONTH="${GPU_HOURS_PER_MONTH:-5}"    # the site starts no new transcriptions past this (0 = no limit)
 GPU_POUNDS_PER_HOUR="${GPU_POUNDS_PER_HOUR:-0.77}" # for the site's cost estimate (L4 + 4 vCPU + 16 GiB, Nov 2026 bill)
+GEMINI_CALLS_PER_DAY="${GEMINI_CALLS_PER_DAY:-0}"  # the most requests the site sends Gemini in a day (0 = no limit)
 ALERT_EMAIL="${ALERT_EMAIL:-}"              # where cost alerts go; set it to get alert emails (blank = no alerts)
 ALERT_GPU_HOURS_PER_DAY="${ALERT_GPU_HOURS_PER_DAY:-2}"   # email when the GPU job runs longer than this in a day
 ALERT_WEB_HOURS_PER_DAY="${ALERT_WEB_HOURS_PER_DAY:-8}"   # email when the website stays up longer than this in a day
