@@ -1,7 +1,8 @@
 """Budget kill switch (deployed by deploy/guardrails.sh as a Cloud Run function on the budget's Pub/Sub topic).
 
 When the month's cost reaches the budget it cancels any GPU job still running (what costs the most) and takes the
-website offline (removes public access, as by hand on 11 Nov 2026). Nothing is deleted. Each step is tried even when
+website offline (removes public access, as by hand on 11 Nov 2026), if it is armed (KILLSWITCH_ARMED=1, see
+deploy/config.sh); unarmed, it only logs what it would have done. Nothing is deleted. Each step is tried even when
 another failed, and a step that failed makes the function fail, so its logs say so. To bring the site back, run
 deploy/deploy.sh, or the add-iam-policy-binding command in docs/deploy-cloud-run.md once you have raised the budget.
 """
@@ -103,6 +104,9 @@ def stop_spending(cloud_event):
     cost, budget = float(message.get("costAmount", 0)), float(message.get("budgetAmount", 0))
     if not budget or cost < budget:
         print(f"Spent {cost:.2f} of {budget:.2f}: nothing to do.")
+        return
+    if os.environ.get("KILLSWITCH_ARMED") != "1":
+        print(f"Budget used up ({cost:.2f} of {budget:.2f}), but the kill switch is not armed: nothing was changed.")
         return
     done, failed = take_offline(
         os.environ["PROJECT_ID"], os.environ["REGION"], os.environ["SERVICE"], os.environ["GPU_JOB"]

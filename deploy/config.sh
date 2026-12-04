@@ -20,4 +20,7 @@ ALERT_EMAIL="${ALERT_EMAIL:-}"              # where cost alerts go; set it to ge
 ALERT_GPU_HOURS_PER_DAY="${ALERT_GPU_HOURS_PER_DAY:-2}"   # email when the GPU job runs longer than this in a day
 ALERT_WEB_HOURS_PER_DAY="${ALERT_WEB_HOURS_PER_DAY:-8}"   # email when the website stays up longer than this in a day
 BILLING_ACCOUNT="${BILLING_ACCOUNT:-}"      # billing account id (XXXXXX-XXXXXX-XXXXXX) for the budget; blank = skip
-BUDGET_GBP="${BUDGET_GBP:-10}"              # monthly budget; at 100% the kill switch takes the site offline
+BUDGET_GBP="${BUDGET_GBP:-10}"              # monthly budget; emails at 50, 90 and 100%
+# 1 = at 100% of the budget the kill switch cancels GPU jobs and takes the site offline. 0 = it only logs that it
+# would have. Arm it only with BUDGET_GBP above what this month has cost so far, or the site goes offline at once.
+KILLSWITCH_ARMED="${KILLSWITCH_ARMED:-0}"

@@ -3,7 +3,8 @@
 #   1. Old images are deleted automatically (only the newest 2 are kept).
 #   2. Email alerts (ALERT_EMAIL) when the GPU job or the website runs longer than expected in a day.
 #   3. A monthly budget (BILLING_ACCOUNT, BUDGET_GBP) with emails at 50%, 90% and 100%. At 100% a small kill-switch
-#      function takes the website offline and cancels any running GPU job, so the bill cannot keep growing.
+#      function, when armed (KILLSWITCH_ARMED=1), cancels any running GPU job and takes the website offline, so the
+#      bill cannot keep growing.
 # The site itself also stops starting transcriptions once GPU_HOURS_PER_MONTH is reached (web/usage.py).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -114,7 +115,8 @@ gcloud functions deploy gujlish-killswitch --gen2 --project "$PROJECT_ID" --regi
   --runtime python312 --source deploy/killswitch --entry-point stop_spending --trigger-topic "$topic" \
   --trigger-service-account "$killer" \
   --service-account "$killer" --memory 256Mi --max-instances 1 \
-  --set-env-vars "PROJECT_ID=$PROJECT_ID,REGION=$REGION,SERVICE=$SERVICE,GPU_JOB=$GPU_JOB" >/dev/null
+  --set-env-vars "PROJECT_ID=$PROJECT_ID,REGION=$REGION,SERVICE=$SERVICE,GPU_JOB=$GPU_JOB,KILLSWITCH_ARMED=$KILLSWITCH_ARMED" \
+  >/dev/null
 gcloud run services add-iam-policy-binding gujlish-killswitch --project "$PROJECT_ID" --region "$REGION" \
   --member "serviceAccount:$killer" --role roles/run.invoker >/dev/null
 
@@ -131,4 +133,8 @@ else
     --budget-amount "${BUDGET_GBP}GBP" --filter-projects "projects/$PROJECT_ID" "${rules[@]}" \
     --notifications-rule-pubsub-topic "projects/$PROJECT_ID/topics/$topic" >/dev/null
 fi
-echo "Budget: £$BUDGET_GBP a month, emails at 50/90/100%; at 100% the kill switch takes the site offline."
+if [[ "$KILLSWITCH_ARMED" == "1" ]]; then
+  echo "Budget: £$BUDGET_GBP a month, emails at 50/90/100%; at 100% the kill switch takes the site offline."
+else
+  echo "Budget: £$BUDGET_GBP a month, emails at 50/90/100%; the kill switch only logs (KILLSWITCH_ARMED=1 arms it)."
+fi
