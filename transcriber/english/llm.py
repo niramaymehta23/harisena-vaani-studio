@@ -209,7 +209,6 @@ def parse_json_object(text: str) -> dict:
 
 
 class GeminiLLM:
-    provider = "gemini"
     token_headroom = 4096  # Gemini's internal reasoning can use the output budget before any answer text appears
     # Translation needs fluency, not deep reasoning. "low" is the lowest level Gemini 3.x accepts ("minimal" errors);
     # through the OpenAI-compatible endpoint it maps to thinking_level low. No temperature is sent: Google's

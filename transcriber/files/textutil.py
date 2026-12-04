@@ -11,6 +11,13 @@ from pathlib import Path
 GUJARATI_CHARS = re.compile(r"[઀-૿]")
 LETTERS = re.compile(r"[^\W\d_]", re.UNICODE)
 
+EVENT_PREFIX = "ASR_EVENT "  # starts each progress line a worker prints, for the web app or the GPU job to read
+
+
+def print_event(event: dict) -> None:
+    """Print one progress event as a line the web app and the GPU job pick out of a worker's output."""
+    print(EVENT_PREFIX + json.dumps(event), flush=True)
+
 
 def fmt_time(seconds: float) -> str:
     seconds = max(0, int(seconds))
