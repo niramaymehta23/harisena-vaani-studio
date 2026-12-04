@@ -112,6 +112,9 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
 }
+# The names a local site answers to. A page on any other name pointed at 127.0.0.1 (DNS rebinding) is another site,
+# even though the browser treats the answers as its own.
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 @dataclass(frozen=True)
@@ -363,6 +366,14 @@ def leftover(run_dir: Path, cutoff: float) -> bool:
         return not holds_run(run_dir)
     except OSError:
         return False
+
+
+def host_name(netloc: str) -> str | None:
+    """The host of a "host[:port]", in lower case and an IPv6 address without its brackets; None when malformed."""
+    try:
+        return urlparse(f"//{netloc}").hostname
+    except ValueError:
+        return None
 
 
 def relative(path, base: Path) -> str | None:
@@ -1413,10 +1424,12 @@ def create_app(
 
     @app.before_request
     def guard_requests():
+        if not settings.hosted and host_name(request.host) not in LOCAL_HOSTS:
+            abort(400)  # DNS rebinding: see LOCAL_HOSTS
         recover()
         # Reject cross-site upload/POST requests from other pages.
         if request.method in {"POST", "PUT"} and request.headers.get("Origin"):
-            if urlparse(request.headers["Origin"]).netloc != request.host:
+            if urlparse(request.headers["Origin"]).netloc.lower() != request.host.lower():
                 abort(403)
         if settings.password and not signed_in() and request.endpoint not in {"login", "static", "health"}:
             if request.path.startswith("/api/"):
