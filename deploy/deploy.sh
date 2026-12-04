@@ -7,7 +7,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source deploy/config.sh
-[[ "$PROJECT_ID" == "your-project-id" ]] && { echo "Set PROJECT_ID in deploy/config.sh first."; exit 1; }
+[[ "$PROJECT_ID" == "your-project-id" ]] && { echo "Set PROJECT_ID in deploy/config.local.sh first."; exit 1; }
 # The image is built from this folder but named after the commit, so a rollback to that name must get that commit.
 if [[ -n "$(git status --porcelain)" && "${ALLOW_DIRTY:-}" != "1" ]]; then
   echo "Commit or stash your changes first (the image is named after the commit). ALLOW_DIRTY=1 overrides." >&2
@@ -21,12 +21,32 @@ account="${number}-compute@developer.gserviceaccount.com"  # runs the website an
 # wrote, so the mount must not cache file listings.
 volume="name=data,type=cloud-storage,bucket=$BUCKET,mount-options=metadata-cache-ttl-secs=0"
 
+# secret_exists NAME: whether Secret Manager has the secret. Only its own "not found" means no: any other error (no
+# permission, no network, gcloud signed out) stops the deploy here, because --set-secrets below replaces all of the
+# website's secrets, and going on would deploy it without that one (without its password, open to anyone).
+secret_exists() {
+  local output
+  if output=$(gcloud secrets describe "$1" --project "$PROJECT_ID" --format 'value(name)' 2>&1); then
+    return 0
+  fi
+  if [[ "$output" == *NOT_FOUND* ]]; then
+    return 1
+  fi
+  echo "ERROR: could not check the $1 secret, so nothing was deployed:" >&2
+  echo "$output" >&2
+  exit 1
+}
+
 secrets="VAANI_SECRET_KEY=gujlish-secret-key:latest"
-if gcloud secrets describe gujlish-password --project "$PROJECT_ID" >/dev/null 2>&1; then
+if secret_exists gujlish-password; then
   secrets="$secrets,VAANI_ACCESS_PASSWORD=gujlish-password:latest"
+  echo "Site password: wired in from the gujlish-password secret."
+else
+  echo "WARNING: there is no gujlish-password secret, so the website will be open to anyone with its link." >&2
 fi
 env_vars="VAANI_MODELS=$MODELS,VAANI_RETENTION_HOURS=0"  # 0 = keep recordings and results
-if gcloud secrets describe gujlish-gemini-key --project "$PROJECT_ID" >/dev/null 2>&1; then
+env_vars="$env_vars,VAANI_GEMINI_CALLS_PER_DAY=$GEMINI_CALLS_PER_DAY"  # 0 = no daily limit on Gemini requests
+if secret_exists gujlish-gemini-key; then
   secrets="$secrets,GEMINI_API_KEY=gujlish-gemini-key:latest"
   env_vars="$env_vars,VAANI_ALLOW_GEMINI=1"
 fi

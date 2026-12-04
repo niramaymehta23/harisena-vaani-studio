@@ -6,10 +6,13 @@ from pathlib import Path
 
 from huggingface_hub import snapshot_download
 
-# Kept in step with transcriber/speech/backends.py; duplicated so code edits don't invalidate the cached model layer.
+# Kept in step with transcriber/speech/backends.py (tests/test_model_pins.py checks); duplicated so code edits don't
+# invalidate the cached model layer. The site loads these exact commits, offline.
+FLEX_REVISION = "ecba9bac9013c0340fe814b336897ee51ed80be9"
+GUJLISH_REVISION = "e09a3c21362acbae78468e051c22a57b8bd7547f"
 REPOS = {
-    "flex": ("bodhan-ai/indic-transcribe-flex", ["nemo/*"]),
-    "gujlish": ("WhissleAI/speech-tagger_gujlish_wav2vec2_meta", []),
+    "flex": ("bodhan-ai/indic-transcribe-flex", ["nemo/*"], os.environ.get("VAANI_FLEX_REVISION") or FLEX_REVISION),
+    "gujlish": ("WhissleAI/speech-tagger_gujlish_wav2vec2_meta", [], GUJLISH_REVISION),
 }
 # Kept in step with transcriber/speech/gujlish.py: IndicXlit in both directions (Gujarati → Gujlish, and Gujlish → Gujarati for the
 # word editor's suggestions).
@@ -22,8 +25,7 @@ token = secret.read_text().strip() if secret.exists() else None
 # and the word editor's play button (transcriber/speech/align.py), even on a site that offers only Flex.
 offered = [m.strip() for m in os.environ["VAANI_MODELS"].split(",") if m.strip()]
 for model in dict.fromkeys([*offered, "gujlish"]):
-    repo, ignore = REPOS[model]
-    revision = os.environ.get("VAANI_FLEX_REVISION") if model == "flex" else None
+    repo, ignore, revision = REPOS[model]
     if model == "flex" and not token:
         raise SystemExit("Flex is gated: build with --secret id=hf_token,src=<file holding your Hugging Face token>")
     print(f"Fetching {repo}", flush=True)

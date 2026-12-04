@@ -80,6 +80,14 @@ class TestPassingStorageErrors(StorageBase):
         self.assertTrue(recording.exists())  # nor its recording for an unused one
         self.assertNotIn(run_id(run_dir), app.extensions["asr_jobs"])  # it comes back when it can be read
 
+    def test_a_state_file_that_is_not_an_object_is_never_written_over(self):
+        self.recording("talk.m4a", b"audio")
+        run_dir = self.add_run("talk.m4a", "20261101-100000-000001")
+        (run_dir / RUN_FILE).write_text("[]", encoding="utf-8")
+        app = self.start()
+        self.assertNotIn(run_id(run_dir), app.extensions["asr_jobs"])
+        self.assertEqual((run_dir / RUN_FILE).read_text(encoding="utf-8"), "[]")
+
     def test_nothing_is_merged_while_a_folder_cannot_be_listed(self):
         kept = self.recording("talk.m4a", b"same audio")
         copy = self.recording("talk-2.m4a", b"same audio")
@@ -235,7 +243,14 @@ class TestFollowingTheGpuJob(unittest.TestCase):
     def test_a_saved_job_that_cannot_be_checked_is_followed_not_started_again(self):
         progress = events_file(self.run_dir, "transcribe")
         self.jobs.status = self.unreachable
-        done = {"count": 0, "events": [], "done": True, "code": 0, "logs": ["Done:"]}
+        done = {
+            "count": 0,
+            "events": [],
+            "done": True,
+            "code": 0,
+            "logs": ["Done:"],
+            "execution": EXECUTION.split("/")[-1],
+        }
         code, _ = self.follow(lambda _: progress.write_text(json.dumps(done), encoding="utf-8"), saved=EXECUTION)
         self.assertEqual(code, 0)
         self.assertEqual(self.jobs.started, [])  # no second GPU job on the same run
@@ -248,6 +263,22 @@ class TestFollowingTheGpuJob(unittest.TestCase):
         ])  # fmt: skip
         code, logs = self.follow(lambda _: progress.write_text(json.dumps(next(writes)), encoding="utf-8"))
         self.assertEqual((code, logs), (0, ["Done:"]))
+
+    def test_a_progress_file_that_names_no_job_is_ignored(self):
+        """The job's run_job.py always names its execution: a file without one was written by something else."""
+        progress = events_file(self.run_dir, "transcribe")
+        unsigned = {"stage": "complete", "txt": "/etc/hosts", "json": "/etc/hosts.json"}
+        writes = iter([
+            {"count": 1, "events": [unsigned], "done": True, "code": 0, "logs": ["Done:"]},
+            {"count": 0, "events": [], "done": True, "code": 0, "logs": ["Done:"], "execution": EXECUTION.split("/")[-1]},
+        ])  # fmt: skip
+        events = []
+        run_remote(
+            self.jobs, ["python", "scripts/transcribe.py", "talk.wav", "flex"], events.append, run_dir=self.run_dir,
+            step="transcribe", timeout_seconds=1800,
+            sleep=lambda _: progress.write_text(json.dumps(next(writes)), encoding="utf-8"),
+        )  # fmt: skip
+        self.assertEqual(events, [])
 
 
 def load_job_script():
@@ -263,9 +294,10 @@ class TestGpuJobWrites(unittest.TestCase):
         job = load_job_script()
         with tempfile.TemporaryDirectory() as temp:
             progress = Path(temp) / ".job-transcribe.json"
-            worker = 'print(\'ASR_EVENT \' + \'{"stage": "loading", "device": "cuda"}\'); print(\'Done:\')'
-            env = {"VAANI_JOB_COMMAND": json.dumps([sys.executable, "-c", worker]), "VAANI_JOB_EVENTS": str(progress),
-                   "CLOUD_RUN_EXECUTION": "gpu-xyz"}  # fmt: skip
+            worker = Path(temp) / "transcribe.py"  # a stand-in for scripts/transcribe.py, the one script the job runs
+            worker.write_text('print(\'ASR_EVENT \' + \'{"stage": "loading", "device": "cuda"}\'); print(\'Done:\')\n')
+            env = {"VAANI_JOB_COMMAND": json.dumps([sys.executable, str(worker), "talk.wav", "flex"]),
+                   "VAANI_JOB_EVENTS": str(progress), "CLOUD_RUN_EXECUTION": "gpu-xyz"}  # fmt: skip
             real, refusals = job.write_json, [3]
 
             def refusing(path, value):
@@ -279,11 +311,65 @@ class TestGpuJobWrites(unittest.TestCase):
                 patch.object(job, "write_json", refusing),
                 patch.object(job.usage, "record", side_effect=OSError(5, "Input/output error")),
                 patch.object(job.time, "sleep"),
+                patch.object(job, "TRANSCRIBE", worker.resolve()),
             ):
                 code = job.main()
             self.assertEqual(code, 0)
             state = json.loads(progress.read_text(encoding="utf-8"))
             self.assertEqual((state["done"], state["code"], state["execution"]), (True, 0, "gpu-xyz"))
+
+
+class TestGpuJobCommand(unittest.TestCase):
+    """The GPU job runs the command in its environment, which the website sets when it starts the job: it runs a
+    transcription as the website starts one (web/server.py, process), and nothing else."""
+
+    def setUp(self):
+        self.job = load_job_script()
+        self.run_dir = "/data/transcripts/talk/flex-mixed/20261101-120000-000001"
+        self.script = str(Path(self.job.__file__).with_name("transcribe.py"))
+
+    def website(self, *extra):
+        return [
+            "/usr/local/bin/python", self.script, "/data/recordings/talk.wav", "flex", "--mode", "mixed",
+            "--output-dir", self.run_dir, "--dictionary", "/data/dictionary.json", "--progress-json", *extra,
+        ]  # fmt: skip
+
+    def test_the_websites_command_runs_on_this_python(self):
+        command = self.job.checked(self.website(), Path(self.run_dir) / ".job-transcribe.json")
+        self.assertEqual(command, [sys.executable, *self.website()[1:]])
+
+    def test_anything_else_is_refused(self):
+        events = Path(self.run_dir) / ".job-transcribe.json"
+        refused = {
+            "another program": ["/bin/sh", "-c", "env", "flex"],
+            "Python running code": ["python3", "-c", "import os", "flex"],
+            "another script": ["python", str(Path(self.script).with_name("youtube.py")), "talk.wav", "flex"],
+            "an unknown model": ["python", self.script, "talk.wav", "whisper"],
+            "a recording named like a flag": ["python", self.script, "--reset", "flex"],
+            "an unknown flag": self.website("--reset"),
+            "a flag without its value": self.website("--mode"),
+            "an unknown mode": self.website("--mode", "loud"),
+            "another run's folder": self.website("--output-dir", "/data/transcripts/other"),
+            "not a list": "python transcribe.py",
+            "too short": ["python", self.script],
+        }
+        for name, command in refused.items():
+            with self.subTest(name), self.assertRaises(ValueError):
+                self.job.checked(command, events)
+
+    def test_a_refused_command_ends_the_job_and_says_why(self):
+        with tempfile.TemporaryDirectory() as temp:
+            progress = Path(temp) / ".job-transcribe.json"
+            env = {"VAANI_JOB_COMMAND": json.dumps(["/bin/sh", "-c", "touch ran", "flex"]),
+                   "VAANI_JOB_EVENTS": str(progress), "CLOUD_RUN_EXECUTION": "gpu-xyz"}  # fmt: skip
+            with patch.dict(os.environ, env), patch.object(self.job.subprocess, "Popen") as popen:
+                with patch.object(self.job.usage, "record"), patch("builtins.print"):
+                    self.assertNotEqual(self.job.main(), 0)
+            popen.assert_not_called()
+            state = json.loads(progress.read_text(encoding="utf-8"))
+            self.assertTrue(state["done"])
+            self.assertNotEqual(state["code"], 0)
+            self.assertIn("Refused", state["logs"][-1])
 
 
 class TestFinishedTranscript(unittest.TestCase):

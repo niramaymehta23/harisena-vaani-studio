@@ -2,6 +2,7 @@
 a restart instead of starting a second one, logs its GPU time, and stops starting jobs at the monthly limit."""
 
 import json
+import shutil
 import tempfile
 import time
 import unittest
@@ -56,6 +57,8 @@ class RunRemoteTest(unittest.TestCase):
         self.events, self.recorded, self.finished = [], [], []
 
     def write(self, **state):
+        """What the job's run_job.py writes, naming its execution."""
+        state = {"execution": EXECUTION.rsplit("/", 1)[-1], **state}
         events_file(self.run_dir, "transcribe").write_text(json.dumps(state), encoding="utf-8")
 
     def go(self, sleep, saved=None):
@@ -157,11 +160,17 @@ class JobEntryPointTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             run_dir = Path(temp) / "transcripts" / "talk" / "flex-mixed" / "20261111-120000-000001"
             run_dir.mkdir(parents=True)
-            worker = 'print(\'ASR_EVENT \' + \'{"stage": "loading", "device": "cuda"}\'); print(\'Done:\')'
-            env = {**os.environ, "VAANI_DATA_DIR": temp, "CLOUD_RUN_EXECUTION": "gpu-xyz",
-                   "VAANI_JOB_COMMAND": json.dumps([sys.executable, "-c", worker]),
-                   "VAANI_JOB_EVENTS": str(events_file(run_dir, "transcribe"))}  # fmt: skip
-            script = Path(__file__).resolve().parents[1] / "scripts" / "run_job.py"
+            # The job runs only scripts/transcribe.py: here a stand-in for it, beside a copy of run_job.py.
+            scripts = Path(temp) / "scripts"
+            scripts.mkdir()
+            root = Path(__file__).resolve().parents[1]
+            shutil.copy(root / "scripts" / "run_job.py", scripts / "run_job.py")
+            worker = 'print(\'ASR_EVENT \' + \'{"stage": "loading", "device": "cuda"}\'); print(\'Done:\')\n'
+            (scripts / "transcribe.py").write_text(worker, encoding="utf-8")
+            command = [sys.executable, str(scripts / "transcribe.py"), "talk.wav", "flex", "--output-dir", str(run_dir)]
+            env = {**os.environ, "VAANI_DATA_DIR": temp, "CLOUD_RUN_EXECUTION": "gpu-xyz", "PYTHONPATH": str(root),
+                   "VAANI_JOB_COMMAND": json.dumps(command), "VAANI_JOB_EVENTS": str(events_file(run_dir, "transcribe"))}  # fmt: skip
+            script = scripts / "run_job.py"
             result = subprocess.run([sys.executable, str(script)], env=env, capture_output=True, text=True, timeout=60)
             self.assertEqual(result.returncode, 0, result.stderr)
             state = json.loads(events_file(run_dir, "transcribe").read_text(encoding="utf-8"))
@@ -211,7 +220,7 @@ class ServerGpuJobTest(unittest.TestCase):
         """Stands in for run_remote: the GPU job writes the transcript and reports it finished."""
 
         def remote(jobs, command, on_event, on_start=None, **options):
-            calls.append(options)
+            calls.append({**options, "command": command})
             options["on_execution"](EXECUTION)
             calls.append(dict(self.saved_meta()))
             self.finish_transcript()
@@ -235,6 +244,11 @@ class ServerGpuJobTest(unittest.TestCase):
             function(*args)
         popen.assert_not_called()
         self.assertEqual(calls[0]["step"], "transcribe")
+        # The GPU job runs the command only if it is a transcription as this website starts one.
+        from tests.test_production_safety import load_job_script  # which imports this module
+
+        events = events_file(self.run_dir, "transcribe")
+        self.assertEqual(load_job_script().checked(calls[0]["command"], events)[1:], calls[0]["command"][1:])
         self.assertEqual(calls[1]["execution"], EXECUTION)  # saved while it runs, for a restart
         self.assertNotIn("execution", self.saved_meta())
         self.assertEqual(self.client.get(f"/api/jobs/{entry['id']}").json["status"], "complete")

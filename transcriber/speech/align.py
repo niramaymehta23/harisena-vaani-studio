@@ -20,7 +20,8 @@ import numpy as np
 
 from transcriber.files.storage import stage_paths
 from transcriber.files.textutil import write_json
-from transcriber.speech.backends import GUJLISH_REPO
+from transcriber.speech.backends import GUJLISH_REPO, GUJLISH_REVISION
+from transcriber.speech.media import INPUT_OPTIONS, ffmpeg_env
 
 SAMPLE_RATE = 16_000
 NEG = -1e30
@@ -155,9 +156,9 @@ def read_audio(source: Path, start: float, end: float) -> np.ndarray:
     """Mono 16 kHz float samples of source[start:end], decoded by FFmpeg."""
     command = [
         "ffmpeg", "-nostdin", "-v", "error", "-ss", f"{max(0.0, start):.3f}", "-t", f"{max(0.0, end - start):.3f}",
-        "-i", str(source), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
+        *INPUT_OPTIONS, "-i", str(source), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
     ]  # fmt: skip
-    result = subprocess.run(command, capture_output=True, timeout=600)
+    result = subprocess.run(command, capture_output=True, timeout=600, env=ffmpeg_env())
     if result.returncode:
         raise RuntimeError(f"FFmpeg could not read {source}: {result.stderr.decode('utf-8', 'replace').strip()}")
     return np.frombuffer(result.stdout, dtype="<i2").astype(np.float32) / 32768.0
@@ -176,8 +177,9 @@ class Aligner:
 
         self.torch = torch
         self.device = device
-        self.model = Wav2Vec2ForCTC.from_pretrained(GUJLISH_REPO).to(device).eval()
-        self.vocab = json.loads(Path(hf_hub_download(GUJLISH_REPO, "vocab.json")).read_text(encoding="utf-8"))
+        self.model = Wav2Vec2ForCTC.from_pretrained(GUJLISH_REPO, revision=GUJLISH_REVISION).to(device).eval()
+        vocab = hf_hub_download(GUJLISH_REPO, "vocab.json", revision=GUJLISH_REVISION)
+        self.vocab = json.loads(Path(vocab).read_text(encoding="utf-8"))
         self.blank = self.model.config.pad_token_id
 
     def log_probs(self, samples: np.ndarray) -> np.ndarray:
