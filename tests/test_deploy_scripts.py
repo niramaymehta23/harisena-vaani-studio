@@ -103,6 +103,14 @@ class TestDeploy(DeployScriptBase):
         self.assertNotIn("VAANI_ACCESS_PASSWORD", self.website())
         self.assertIn("open to anyone", result.stderr)
 
+    def test_the_gemini_limit_is_off_unless_set(self):
+        """--set-env-vars replaces all of the site's settings, so the limit must come from deploy/config.sh."""
+        self.run_script("deploy.sh", self.SITE)
+        self.assertIn("VAANI_GEMINI_CALLS_PER_DAY=0", self.website())
+        self.calls.write_text("", encoding="utf-8")
+        self.run_script("deploy.sh", self.SITE, GEMINI_CALLS_PER_DAY="300")
+        self.assertIn("VAANI_GEMINI_CALLS_PER_DAY=300", self.website())
+
     def test_a_secret_that_cannot_be_checked_stops_the_deploy(self):
         errors = (
             "ERROR: (gcloud.secrets.describe) PERMISSION_DENIED: Permission 'secretmanager.secrets.get' denied.",

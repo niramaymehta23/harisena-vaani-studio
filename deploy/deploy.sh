@@ -45,6 +45,7 @@ else
   echo "WARNING: there is no gujlish-password secret, so the website will be open to anyone with its link." >&2
 fi
 env_vars="VAANI_MODELS=$MODELS,VAANI_RETENTION_HOURS=0"  # 0 = keep recordings and results
+env_vars="$env_vars,VAANI_GEMINI_CALLS_PER_DAY=$GEMINI_CALLS_PER_DAY"  # 0 = no daily limit on Gemini requests
 if secret_exists gujlish-gemini-key; then
   secrets="$secrets,GEMINI_API_KEY=gujlish-gemini-key:latest"
   env_vars="$env_vars,VAANI_ALLOW_GEMINI=1"

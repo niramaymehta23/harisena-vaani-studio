@@ -224,7 +224,7 @@ The transcript is saved as `data/transcripts/talk/flex-mixed/<date-time>/talk.fl
 
 After transcribing, the app can translate into **natural spoken English that keeps the speaker's tone**, and summarize the English into an overview, main points by theme, key stories, quotes and names. This uses **Google's Gemini** and needs your own Gemini API key. Without a key, transcription still works; only the English and summary stay off.
 
-**Privacy and cost:** only the transcript *text* is sent to Google, never the audio. Gemini charges per use; at Google's published prices a long recording usually costs well under a dollar. Check Google's data-use terms for your key's tier before sending private recordings.
+**Privacy and cost:** only the transcript *text* is sent to Google, never the audio. Gemini charges per use; at Google's published prices a long recording usually costs well under a dollar. To cap it, set `VAANI_GEMINI_CALLS_PER_DAY` to the most requests the app may send Gemini in a day (UTC); once they are used up, Gemini steps stop with a message until midnight UTC. Unset, there is no limit. Check Google's data-use terms for your key's tier before sending private recordings.
 
 ### 1. Get a Gemini API key (one time)
 

@@ -12,10 +12,23 @@ import json
 import os
 import random
 import re
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+import transcriber.files.storage as storage
+from transcriber.files.textutil import write_json
+
+try:
+    import fcntl
+except ImportError:  # not a Mac or Linux
+    fcntl = None
 
 DEFAULT_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"  # override with --llm-model / VAANI_GEMINI_MODEL when a newer model is in use
@@ -33,6 +46,61 @@ class LLMError(RuntimeError):
 class Completion:
     text: str
     truncated: bool = False  # the model stopped because it hit max_tokens
+
+
+# Opt-in: the most requests the app sends to Gemini in a day (UTC). Unset or 0, the default: no limit.
+CALLS_PER_DAY = "VAANI_GEMINI_CALLS_PER_DAY"
+_COUNTING = threading.Lock()
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+@contextmanager
+def _counting():
+    """Lets one thread of one process on this computer count at a time (the hosted site runs a single copy)."""
+    with _COUNTING:
+        if fcntl is None:
+            yield
+            return
+        name = f"vaani-gemini-requests-{os.getuid()}.lock"
+        lock = os.open(Path(tempfile.gettempdir()) / name, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield
+        finally:
+            os.close(lock)
+
+
+def _count_request() -> None:
+    """Count one request against VAANI_GEMINI_CALLS_PER_DAY, if it is set, and raise LLMError once today's are used
+    up. The count is a file in the data folder, so it holds across restarts and is shared by the website and its
+    worker scripts. A setting that is not a whole number stops every request: it was set to cap spending."""
+    setting = os.environ.get(CALLS_PER_DAY, "").strip()
+    try:
+        limit = int(setting or 0)
+    except ValueError:
+        raise LLMError(f"{CALLS_PER_DAY} must be a whole number of requests a day, not {setting!r}.") from None
+    if limit <= 0:
+        return
+    day = _today()
+    path = storage.DATA / "usage" / "gemini" / f"{day}.json"
+    try:
+        with _counting():
+            try:
+                calls = int(json.loads(path.read_text(encoding="utf-8"))["calls"])
+            except FileNotFoundError:
+                calls = 0
+            if calls >= limit:
+                raise LLMError(
+                    f"Today's Gemini allowance ({limit} requests, {CALLS_PER_DAY}) is used up. "
+                    "It starts again at midnight UTC."
+                )
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_json(path, {"day": day, "calls": calls + 1, "limit": limit})
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise LLMError(f"Could not count today's Gemini requests in {path}: {error}") from None
 
 
 RATE_LIMIT_STATUS = {429}  # "slow down": worth waiting longer for than an ordinary server error
@@ -61,7 +129,8 @@ def _request(
     max_wait: float = MAX_WAIT_SECONDS,
 ) -> dict:
     """POST `payload` (GET when None) and return the JSON reply. Server errors are retried `retries` times, "slow down"
-    replies up to `rate_limit_retries` times, waiting at most `max_wait` seconds between tries."""
+    replies up to `rate_limit_retries` times, waiting at most `max_wait` seconds between tries. Every request to
+    Gemini goes through here, so this is where the daily limit (VAANI_GEMINI_CALLS_PER_DAY) is kept."""
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     attempt = timeouts = 0
     while True:
@@ -69,6 +138,7 @@ def _request(
         request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method=method)
         for name, value in headers.items():  # the key: sent to `url` only, never on to where a redirect points
             request.add_unredirected_header(name, value)
+        _count_request()  # each try, as each may be billed
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 value = json.loads(response.read().decode("utf-8"))
