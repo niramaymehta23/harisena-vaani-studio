@@ -34,13 +34,14 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from studio import (  # noqa: E402
     REMOTION,
+    RENDER_FLAGS,
     StudioError,
+    check_video,
     fmt,
     load_board,
     read_json,
     render_post,
-    safe_name,
-    verify_video,
+    video_file,
     write_props,
 )
 
@@ -132,8 +133,7 @@ def refresh(folder: Path) -> None:
 
 def video_path(folder: Path) -> Path:
     """Where `studio.py render` puts the clip's video: its YouTube title, without hashtags."""
-    title = read_json(folder / "storyboard.json")["post"]["youtube_title"]
-    return folder / f"{safe_name(re.sub(r'#[^ #]+', '', title))}.mp4"
+    return video_file(folder, read_json(folder / "storyboard.json")["post"])
 
 
 def send(sandbox: str, folder: Path) -> None:
@@ -281,7 +281,7 @@ def render(folder: Path, output: Path, image: str) -> Path:
             ["daytona", "sandbox", "exec", sandbox, "--cwd", f"{WORK}/remotion", "--timeout", LIFETIME, "--"]
             + ["npx", "--no-install", "remotion", "render", "src/index.ts", "Clip", f"{WORK}/out.mp4"]
             + [f"--props={WORK}/clip/props.json", f"--public-dir={WORK}/clip/public"]
-            + ["--codec=h264", "--audio-codec=aac", "--crf=18", "--log=error"],
+            + RENDER_FLAGS,
             capture_output=True,
             text=True,
         )
@@ -297,9 +297,7 @@ def render(folder: Path, output: Path, image: str) -> Path:
             )
     if (folder / "clip.json").exists():
         clip = read_json(folder / "clip.json")
-        problems = verify_video(output, clip)
-        if problems:
-            raise StudioError(f"{output.name} came out wrong: " + "; ".join(problems))
+        check_video(output, clip)
         if output.parent == folder and (folder / "storyboard.json").exists():
             post = read_json(folder / "storyboard.json")["post"]
             (folder / "post.md").write_text(render_post(post, clip), encoding="utf-8")

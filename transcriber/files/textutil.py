@@ -1,4 +1,4 @@
-"""Small helpers shared by the translation and summary stages."""
+"""Small text, time and file helpers shared by the speech, English and web stages."""
 
 from __future__ import annotations
 

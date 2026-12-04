@@ -455,6 +455,16 @@ class TestSummary(Base):
         with self.assertRaisesRegex(RuntimeError, "Summary stopped"):
             run_summary(self.transcript, FakeLLM(lambda s, u, n: "never json"), reset=True)
 
+    def test_a_cut_off_reply_is_asked_again_with_twice_the_room(self):
+        self.translated()
+        replies = iter([Completion('{"title": "A sto', truncated=True), Completion(json.dumps(self.SUMMARY))])
+        llm = FakeLLM(lambda s, u, n: next(replies))
+        run_summary(self.transcript, llm)
+        self.assertEqual([call["max_tokens"] for call in llm.calls], [6000, 12000])
+        self.assertEqual([call["temperature"] for call in llm.calls], [0.2, 0.2])
+        self.assertEqual(llm.calls[0]["system"], llm.calls[1]["system"])
+        self.assertIn("ONLY one valid JSON", llm.calls[1]["user"])
+
     def test_quotes_must_match_whole_words(self):
         haystack = "there was a farmer who worked hard"
         self.assertTrue(quote_found("A farmer who worked", haystack))

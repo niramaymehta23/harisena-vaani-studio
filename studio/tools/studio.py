@@ -2535,6 +2535,21 @@ def cmd_pictures(args) -> None:
             print(f"Logged in {folder / 'pictures-log.md'}")
 
 
+RENDER_FLAGS = ["--codec=h264", "--audio-codec=aac", "--crf=18", "--log=error"]  # the same on this Mac and on Daytona
+
+
+def video_file(target: Path, post: dict) -> Path:
+    """Where a clip's video goes: named after its YouTube title, without hashtags (no #Shorts in the file name)."""
+    return target / f"{safe_name(re.sub(r'#[^ #]+', '', post['youtube_title']))}.mp4"
+
+
+def check_video(output: Path, clip: dict) -> None:
+    """Stop unless the rendered video is the right size and length, with sound."""
+    problems = verify_video(output, clip)
+    if problems:
+        raise StudioError(f"{output.name} came out wrong: " + "; ".join(problems))
+
+
 def cmd_render(args) -> None:
     """Render finished videos and check them: right size, right length, with sound."""
     folder = talk_folder(args.talk)
@@ -2543,15 +2558,12 @@ def cmd_render(args) -> None:
         for warning in warnings:
             print(f"Warning: {warning}")
         props = write_props(folder, target, clip, board)
-        title = board["post"]["youtube_title"]
-        output = target / f"{safe_name(re.sub(r'#[^ #]+', '', title))}.mp4"  # no #Shorts in the file name
+        output = video_file(target, board["post"])
         remotion(
             ["render", "src/index.ts", "Clip", str(output), f"--props={props}", f"--public-dir={target / 'public'}"]
-            + ["--codec=h264", "--audio-codec=aac", "--crf=18", "--log=error"]
+            + RENDER_FLAGS
         )
-        problems = verify_video(output, clip)
-        if problems:
-            raise StudioError(f"{output.name} came out wrong: " + "; ".join(problems))
+        check_video(output, clip)
         (target / "post.md").write_text(render_post(board["post"], clip), encoding="utf-8")
         size = output.stat().st_size / 1024**2
         print(f"Clip {number}: {output} ({fmt(clip['duration'])}, {size:.0f} MB)")
