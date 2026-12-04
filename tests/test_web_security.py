@@ -2,9 +2,13 @@
 the folder where recordings sent in pieces wait."""
 
 import io
+import json
 import os
+import shutil
 import stat
+import subprocess
 import time
+import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from threading import Event, Thread
@@ -16,6 +20,7 @@ import web.server as server
 from tests.test_hosted import HostedBase
 from tests.test_web_catalogue import CatalogueBase
 
+ROOT = Path(__file__).resolve().parents[1]
 REBOUND = "http://rebind.example:8765"  # a name an attacker points at 127.0.0.1 once their page has loaded
 
 
@@ -62,6 +67,51 @@ class TestOtherSites(HostedBase):
                 self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
                 if path.startswith("/api/"):
                     self.assertEqual(headers["Cache-Control"], "no-store")
+
+
+class TestSignIn(HostedBase):
+    PASSWORD = "a long shared password"
+
+    def test_wrong_passwords_are_limited_on_the_whole_site(self):
+        app = self.app(password=self.PASSWORD)
+        limit = app.extensions["asr_sign_in"]
+        now = [1000.0]
+        limit.clock = lambda: now[0]
+        with patch("web.server.time.sleep"):
+            for attempt in range(server.SIGN_IN_FAILURES):
+                guess = app.test_client().post("/login", data={"password": f"guess {attempt}"})  # any browser
+                self.assertEqual(guess.status_code, 401)
+            refused = app.test_client().post("/login", data={"password": self.PASSWORD})
+            self.assertEqual(refused.status_code, 429)  # not even checked: no more guesses for now
+            self.assertIn("Try again", refused.get_data(as_text=True))
+            now[0] += server.SIGN_IN_SECONDS
+            self.assertEqual(app.test_client().post("/login", data={"password": self.PASSWORD}).status_code, 302)
+
+    def test_signing_out_clears_what_the_page_kept(self):
+        client = self.app(password=self.PASSWORD).test_client()
+        self.assertEqual(client.post("/login", data={"password": self.PASSWORD}).status_code, 302)
+        self.assertIn('"storage"', client.post("/logout").headers["Clear-Site-Data"])
+
+    @unittest.skipUnless(shutil.which("node"), "needs Node")
+    def test_the_page_forgets_its_session_when_signed_out(self):
+        """app.js keeps the open talk, the activity log and the last search in sessionStorage."""
+        app_js = (ROOT / "web" / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("$('sign-out')?.form.addEventListener('submit', forgetSession);", app_js)
+        harness = r"""
+const src = require('fs').readFileSync(process.argv[1], 'utf8');
+const line = name => src.split('\n').find(l => l.startsWith(`const ${name} =`));
+let cleared = 0;
+const sessionStorage = { clear: () => { cleared++; } }, location = { href: '/' };
+eval(line('forgetSession') + line('signedOut').replace('const signedOut', 'globalThis.signedOut'));
+const kept = signedOut({ status: 200 });
+const ended = signedOut({ status: 401 });
+console.log(JSON.stringify({ kept, ended, cleared, href: location.href }));
+"""
+        result = subprocess.run(
+            ["node", "-e", harness, str(ROOT / "web" / "static" / "app.js")],
+            capture_output=True, text=True, timeout=30, check=True,
+        )  # fmt: skip
+        self.assertEqual(json.loads(result.stdout), {"kept": False, "ended": True, "cleared": 1, "href": "/login"})
 
 
 class TestUploadFolder(HostedBase):
