@@ -143,10 +143,20 @@ STAGES = {
     "summary": Stage("scripts/summarize.py", "summary_md", "Writing the summary & YouTube details"),
 }
 PROGRESS_EVENTS = {"transliterating", "translating", "aligning", "captioning", "summarizing"}
+SITE_SECRETS = ("VAANI_ACCESS_PASSWORD", "VAANI_SECRET_KEY")  # the website's own: no worker needs them
+GEMINI_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")  # only the steps after transcription use Gemini
 
 
 def stage_output(transcript_json: str, key: str) -> Path:
     return stage_paths(Path(transcript_json))[STAGES[key].output]
+
+
+def worker_env(command: list[str]) -> dict[str, str]:
+    """The environment a worker script runs in: the server's, without the site's secrets, and without the Gemini key
+    unless it is a stage's script (STAGES). A transcription uses no Gemini, and runs the Flex model's own code."""
+    gemini = Path(command[1]).name in {Path(stage.script).name for stage in STAGES.values()}
+    dropped = {*SITE_SECRETS, *(() if gemini else GEMINI_KEYS)}
+    return {name: value for name, value in os.environ.items() if name not in dropped}
 
 
 def run_worker(command: list[str], on_event, on_start=None) -> tuple[int, list[str]]:
@@ -156,6 +166,7 @@ def run_worker(command: list[str], on_event, on_start=None) -> tuple[int, list[s
     with subprocess.Popen(
         command,
         cwd=ROOT,
+        env=worker_env(command),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
