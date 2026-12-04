@@ -38,7 +38,9 @@ const DOWNLOADS = {
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // A 401 means the site's password session ended: go back to the sign-in page.
-const signedOut = response => { if (response.status === 401) { location.href = '/login'; return true; } return false; };
+// What this tab keeps of the session (the talk open, the activity log, the last search) goes when it is signed out.
+const forgetSession = () => { try { sessionStorage.clear(); } catch { /* nothing was kept */ } };
+const signedOut = response => { if (response.status === 401) { forgetSession(); location.href = '/login'; return true; } return false; };
 const time = seconds => `${Math.floor((seconds || 0) / 60)}:${String(Math.floor((seconds || 0) % 60)).padStart(2, '0')}`;
 const minutes = seconds => !seconds ? '' : seconds < 60 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
 const when = iso => iso ? new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
@@ -1135,6 +1137,7 @@ async function saveRename() {
 $('rename-btn').addEventListener('click', openRename);
 $('rename-cancel').addEventListener('click', () => closeRename());
 $('rename-form').addEventListener('submit', e => { e.preventDefault(); saveRename(); });
+$('sign-out')?.form.addEventListener('submit', forgetSession);
 $('rename-input').addEventListener('keydown', e => {  // Escape leaves the name as it was, and nothing else
   if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closeRename(); }
 });

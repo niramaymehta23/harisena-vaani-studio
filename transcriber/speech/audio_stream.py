@@ -9,6 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
+from transcriber.speech.media import INPUT_OPTIONS, ffmpeg_env
 from transcriber.speech.segmenter import (
     FRAME,
     SAMPLE_RATE,
@@ -49,6 +50,7 @@ def _command(source: Path, denoise: bool) -> list[str]:
         "-hide_banner",
         "-loglevel",
         "error",
+        *INPUT_OPTIONS,
         "-i",
         str(source),
         "-map",
@@ -140,7 +142,7 @@ def audio_chunks(
     start_sample = 0
     carried = 0.0  # overlap seconds the next chunk will repeat from this one
     with tempfile.TemporaryFile() as errors:
-        process = subprocess.Popen(_command(source, denoise), stdout=subprocess.PIPE, stderr=errors)
+        process = subprocess.Popen(_command(source, denoise), stdout=subprocess.PIPE, stderr=errors, env=ffmpeg_env())
         assert process.stdout is not None
         try:
             while True:
