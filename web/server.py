@@ -58,6 +58,7 @@ from transcriber.speech.dictionary import load as load_dictionary
 from transcriber.speech.dictionary import save as save_dictionary
 from transcriber.speech.edits import load_gujlish, matches, replace_words, save_transcript
 from transcriber.speech.gujlish import KnownWordsOnly, Transliterator, XlitEngine, write_gujlish, xlit_installed
+from transcriber.speech.media import INPUT_OPTIONS, ffmpeg_env
 from web import usage
 from web.cloudjobs import CloudRunJobs, RemoteRun, run_remote
 from web.documents import markdown_docx, transcript_docx
@@ -260,11 +261,13 @@ def probe_audio(path: Path) -> float | None:
             "stream=index:format=duration",
             "-of",
             "json",
+            *INPUT_OPTIONS,
             str(path),
         ],
         capture_output=True,
         text=True,
         timeout=30,
+        env=ffmpeg_env(),
     )
     if result.returncode:
         raise ValueError("This file could not be decoded. Choose a supported audio or video file.")

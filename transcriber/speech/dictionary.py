@@ -20,6 +20,7 @@ from uuid import uuid4
 
 from transcriber.files import storage
 from transcriber.files.textutil import write_json
+from transcriber.speech.media import INPUT_OPTIONS, ffmpeg_env
 from transcriber.speech.postprocess import EDGE_PUNCTUATION, _key
 
 MAX_EXAMPLES = 5  # recordings kept per correction as evidence (and as many rejections); the oldest go first
@@ -221,7 +222,7 @@ def forget(data: dict, correction: str | None = None, gujlish: str | None = None
 def _cut(source: Path, start: float, end: float) -> list[str]:
     """FFmpeg arguments that read source[start:end] as 16 kHz mono; the caller adds the output."""
     command = ["ffmpeg", "-nostdin", "-v", "error", "-y", "-ss", f"{max(0.0, start):.2f}", "-t", f"{end - start:.2f}"]
-    return command + ["-i", str(source), "-vn", "-ac", "1", "-ar", "16000"]
+    return command + [*INPUT_OPTIONS, "-i", str(source), "-vn", "-ac", "1", "-ar", "16000"]
 
 
 def save_clip(source: Path, start: float, end: float, target: Path) -> bool:
@@ -229,7 +230,7 @@ def save_clip(source: Path, start: float, end: float, target: Path) -> bool:
     target.parent.mkdir(parents=True, exist_ok=True)
     command = _cut(source, start, end) + ["-c:a", "libopus", "-b:a", "24k", str(target)]
     try:
-        return subprocess.run(command, capture_output=True, timeout=120).returncode == 0
+        return subprocess.run(command, capture_output=True, timeout=120, env=ffmpeg_env()).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -237,7 +238,8 @@ def save_clip(source: Path, start: float, end: float, target: Path) -> bool:
 def clip_audio(source: Path, start: float, end: float) -> bytes | None:
     """source[start:end] as a small WAV file (every browser plays it), or None when FFmpeg fails."""
     try:
-        result = subprocess.run(_cut(source, start, end) + ["-f", "wav", "-"], capture_output=True, timeout=60)
+        command = _cut(source, start, end) + ["-f", "wav", "-"]
+        result = subprocess.run(command, capture_output=True, timeout=60, env=ffmpeg_env())
     except (OSError, subprocess.TimeoutExpired):
         return None
     return result.stdout if result.returncode == 0 and result.stdout else None
