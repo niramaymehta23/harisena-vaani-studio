@@ -43,6 +43,7 @@ class TestWorkers(unittest.TestCase):
         with patch("web.server.subprocess.Popen", return_value=worker) as popen:
             function(*args)
         self.commands = [call.args[0] for call in popen.call_args_list]
+        self.environments = [call.kwargs.get("env") for call in popen.call_args_list]
         return self.commands[0]
 
     def retry_transcription(self, worker):
@@ -78,6 +79,14 @@ class TestWorkers(unittest.TestCase):
         self.assertEqual(self.job["message"], "Transcript ready")
         self.assertEqual(self.job["txt"], str(self.txt))
 
+    def test_a_transcript_outside_the_run_folder_is_not_taken_in(self):
+        """On the hosted site these paths come from the GPU job's progress file in the shared storage."""
+        for txt, data in (("/etc/hosts", "/etc/hosts.json"), (str(self.run_dir / ".." / "x.txt"), str(self.json))):
+            with self.subTest(txt):
+                self.retry_transcription(FakeWorker([event(stage="complete", txt=txt, json=data)]))
+                self.assertEqual(self.job["status"], "error")
+                self.assertIsNone(self.job["txt"])
+
     def test_transcription_failure_reports_the_last_error_line(self):
         self.retry_transcription(FakeWorker(["Error: first", "noise", "Error: ffmpeg is missing"], code=1))
         self.assertEqual(self.job["status"], "error")
@@ -105,6 +114,23 @@ class TestWorkers(unittest.TestCase):
 
     def start_translation(self):
         self.assertEqual(self.client.post(f"/api/jobs/{self.job_id}/translate", json={}).status_code, 202)
+
+    def test_workers_never_see_the_sites_secrets(self):
+        secrets = {"VAANI_ACCESS_PASSWORD": "a password", "VAANI_SECRET_KEY": "s" * 40, "GOOGLE_API_KEY": "g2"}
+        with patch.dict("os.environ", secrets):
+            self.retry_transcription(FakeWorker([], code=1))
+            (transcription,) = self.environments
+            self.job.update(status="complete", txt=str(self.txt), json=str(self.json))
+            self.start_translation()
+            self.run_task(FakeWorker([]))
+            stage = self.environments[0]
+        for environment in (transcription, stage):
+            self.assertIsNotNone(environment)
+            self.assertIn("PATH", environment)
+            self.assertFalse({"VAANI_ACCESS_PASSWORD", "VAANI_SECRET_KEY"} & set(environment))
+        # A transcription runs the Flex model's own code and needs no Gemini key; the English steps use it.
+        self.assertFalse({"GEMINI_API_KEY", "GOOGLE_API_KEY"} & set(transcription))
+        self.assertEqual((stage["GEMINI_API_KEY"], stage["GOOGLE_API_KEY"]), ("g", "g2"))
 
     def test_stage_progress_and_completion(self):
         seen = []

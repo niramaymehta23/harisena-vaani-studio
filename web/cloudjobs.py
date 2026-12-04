@@ -60,8 +60,9 @@ class CloudRunJobs:
             url,
             data=json.dumps(body).encode() if body is not None else None,
             method=method,
-            headers={"Authorization": f"Bearer {self._auth()}", "Content-Type": "application/json"},
+            headers={"Content-Type": "application/json"},
         )
+        request.add_unredirected_header("Authorization", f"Bearer {self._auth()}")  # never on to a redirect's address
         with self.open(request, timeout=30) as response:
             return json.loads(response.read() or b"{}")
 
@@ -240,13 +241,12 @@ def run_remote(
 
 
 def _read(path: Path, execution: str) -> dict | None:
-    """The job's progress file, or None when it can't be read or another execution wrote it (an earlier job of the same
-    run whose last write landed after this one started)."""
+    """The job's progress file, or None when it can't be read or this execution did not write it: an earlier job of the
+    same run whose last write landed after this one started, or anything else (run_job.py always names its own)."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    writer = data.get("execution") if isinstance(data, dict) else None
-    if not isinstance(data, dict) or (writer and writer != execution.rsplit("/", 1)[-1]):
+    if not isinstance(data, dict) or data.get("execution") != execution.rsplit("/", 1)[-1]:
         return None
     return data

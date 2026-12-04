@@ -1,0 +1,255 @@
+"""The deploy scripts, run on a copy of the deploy folder with stand-ins for gcloud, git and curl that only note what
+they were asked: no test reaches Google Cloud. Each stand-in's answers come from the test."""
+
+import base64
+import importlib.util
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+from types import ModuleType
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+# A stand-in for a command: notes its arguments, one call per line, then answers as the test said for the first
+# pattern its arguments match (ANSWERS holds "pattern<TAB>exit code<TAB>output" lines; output goes to stderr when the
+# exit code is not 0, as gcloud's errors do).
+STAND_IN = r"""#!/bin/bash
+echo "$(basename "$0") $*" >> "$CALLS"
+while IFS=$'\t' read -r pattern code output; do
+  if [[ -n "$pattern" && "$(basename "$0") $*" == *$pattern* ]]; then
+    if [[ "$code" == 0 ]]; then printf '%s\n' "$output"; else printf '%s\n' "$output" >&2; fi
+    exit "$code"
+  fi
+done < "$ANSWERS"
+exit 0
+"""
+
+
+class DeployScriptBase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "deploy").mkdir()
+        for name in ("deploy.sh", "config.sh", "guardrails.sh"):
+            shutil.copy(ROOT / "deploy" / name, self.root / "deploy" / name)
+        shutil.copytree(ROOT / "deploy" / "killswitch", self.root / "deploy" / "killswitch")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for command in ("gcloud", "git", "curl"):
+            (self.bin / command).write_text(STAND_IN, encoding="utf-8")
+            (self.bin / command).chmod(0o755)
+        self.calls, self.answers = self.root / "calls.txt", self.root / "answers.txt"
+        self.calls.write_text("", encoding="utf-8")
+
+    def run_script(self, name: str, answers: list[tuple[str, int, str]], **env) -> subprocess.CompletedProcess:
+        self.answers.write_text("".join(f"{p}\t{c}\t{o}\n" for p, c, o in answers), encoding="utf-8")
+        environment = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",  # the stand-ins, and no real gcloud anywhere
+            "HOME": str(self.root),
+            "CALLS": str(self.calls),
+            "ANSWERS": str(self.answers),
+            "PROJECT_ID": "test-project",
+            **env,
+        }
+        return subprocess.run(
+            ["/bin/bash", str(self.root / "deploy" / name)],
+            env=environment,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def called(self, prefix: str) -> list[str]:
+        return [line for line in self.calls.read_text(encoding="utf-8").splitlines() if line.startswith(prefix)]
+
+
+class TestDeploy(DeployScriptBase):
+    """deploy.sh deploys the website with --set-secrets, which replaces all of its secrets, and public access: a site
+    deployed without its password secret is open to anyone with the link."""
+
+    SITE = [
+        ("projects describe", 0, "123456"),
+        ('limits."nvidia.com/gpu"', 0, ""),
+        ("status.url", 0, "https://site.example"),
+    ]
+
+    def setUp(self):
+        super().setUp()
+        guardrails = self.root / "deploy" / "guardrails.sh"
+        guardrails.write_text('#!/bin/bash\necho "guardrails" >> "$CALLS"\n', encoding="utf-8")
+
+    def website(self) -> str:
+        (deploy,) = self.called("gcloud run deploy")
+        return deploy
+
+    def test_the_password_is_wired_in_when_its_secret_exists(self):
+        result = self.run_script("deploy.sh", self.SITE)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("VAANI_ACCESS_PASSWORD=gujlish-password:latest", self.website())
+        self.assertIn("password", result.stdout)
+        self.assertIn("gujlish-password secret", result.stdout)
+
+    def test_a_site_without_a_password_secret_says_it_is_open(self):
+        missing = "ERROR: (gcloud.secrets.describe) NOT_FOUND: Secret [projects/1/secrets/gujlish-password] not found."
+        result = self.run_script("deploy.sh", [("secrets describe gujlish-password", 1, missing), *self.SITE])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("VAANI_ACCESS_PASSWORD", self.website())
+        self.assertIn("open to anyone", result.stderr)
+
+    def test_the_gemini_limit_is_off_unless_set(self):
+        """--set-env-vars replaces all of the site's settings, so the limit must come from deploy/config.sh."""
+        self.run_script("deploy.sh", self.SITE)
+        self.assertIn("VAANI_GEMINI_CALLS_PER_DAY=0", self.website())
+        self.calls.write_text("", encoding="utf-8")
+        self.run_script("deploy.sh", self.SITE, GEMINI_CALLS_PER_DAY="300")
+        self.assertIn("VAANI_GEMINI_CALLS_PER_DAY=300", self.website())
+
+    def test_a_secret_that_cannot_be_checked_stops_the_deploy(self):
+        errors = (
+            "ERROR: (gcloud.secrets.describe) PERMISSION_DENIED: Permission 'secretmanager.secrets.get' denied.",
+            "ERROR: gcloud crashed (ConnectionError): the network is unreachable",
+        )
+        for secret in ("gujlish-password", "gujlish-gemini-key"):
+            for error in errors:
+                with self.subTest(secret=secret, error=error):
+                    self.calls.write_text("", encoding="utf-8")
+                    result = self.run_script("deploy.sh", [(f"secrets describe {secret}", 1, error), *self.SITE])
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(self.called("gcloud builds"), [])
+                    self.assertEqual(self.called("gcloud run"), [])
+                    self.assertIn(error, result.stderr)
+
+
+class TestGuardrails(DeployScriptBase):
+    KILLER = "serviceAccount:gujlish-killswitch@test-project.iam.gserviceaccount.com"
+
+    def test_the_budget_topic_may_start_the_kill_switch(self):
+        """A function on a Pub/Sub topic is started by Eventarc as its trigger's account, which must be allowed to
+        invoke it: without that every budget message got a 403 and the switch never ran (Nov 2026)."""
+        result = self.run_script("guardrails.sh", [], BILLING_ACCOUNT="000000-000000-000000")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = self.calls.read_text(encoding="utf-8").splitlines()
+        (deploy,) = [n for n, call in enumerate(calls) if call.startswith("gcloud functions deploy gujlish-killswitch")]
+        self.assertIn(f"--trigger-service-account {self.KILLER.removeprefix('serviceAccount:')}", calls[deploy])
+        grants = [
+            n
+            for n, call in enumerate(calls)
+            if "add-iam-policy-binding gujlish-killswitch" in call
+            and f"--member {self.KILLER}" in call
+            and "--role roles/run.invoker" in call
+        ]
+        self.assertEqual(len(grants), 1, calls)
+        self.assertGreater(grants[0], deploy)  # once the function, and so its service, exists
+        self.assertIn("KILLSWITCH_ARMED=0", calls[deploy])  # it only logs until armed
+        self.assertIn("only logs", result.stdout)
+        self.run_script("guardrails.sh", [], BILLING_ACCOUNT="000000-000000-000000", KILLSWITCH_ARMED="1")
+        self.assertIn("KILLSWITCH_ARMED=1", self.called("gcloud functions deploy")[-1])
+
+
+def load_killswitch():
+    """deploy/killswitch/main.py, with a stand-in for functions_framework (not installed for the tests)."""
+    framework = ModuleType("functions_framework")
+    framework.cloud_event = lambda function: function
+    with patch.dict(sys.modules, {"functions_framework": framework}):
+        spec = importlib.util.spec_from_file_location("killswitch_main", ROOT / "deploy" / "killswitch" / "main.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+class FakeGoogle:
+    """Answers the kill switch's requests as Google would, noting each one, failing those named in `failing`."""
+
+    JOB = "https://run.googleapis.com/v2/projects/p/locations/r/jobs/gpu"
+    SERVICE = "https://run.googleapis.com/v2/projects/p/locations/r/services/site"
+
+    def __init__(self, failing=()):
+        self.requests, self.failing, self.errors = [], failing, []
+        execution = "projects/p/locations/r/jobs/gpu/executions/"
+        self.answers = {
+            ("GET", f"{self.JOB}/executions"): {
+                "executions": [{"name": f"{execution}done-1", "completionTime": "2026-12-01T00:00:00Z"}],
+                "nextPageToken": "page-2",
+            },
+            ("GET", f"{self.JOB}/executions?pageToken=page-2"): {"executions": [{"name": f"{execution}running-2"}]},
+            ("POST", f"https://run.googleapis.com/v2/{execution}running-2:cancel"): {},
+            ("GET", f"{self.SERVICE}:getIamPolicy"): {
+                "bindings": [{"role": "roles/run.invoker", "members": ["allUsers"]}],
+                "etag": "e1",
+            },
+            ("POST", f"{self.SERVICE}:setIamPolicy"): {},
+        }
+
+    def open(self, request, timeout=None):
+        if "metadata.google.internal" in request.full_url:
+            return io.BytesIO(b'{"access_token": "token"}')
+        key = (request.get_method(), request.full_url)
+        self.requests.append(key)
+        if key in self.failing:
+            self.errors.append(urllib.error.HTTPError(request.full_url, 500, "Internal error", {}, io.BytesIO()))
+            raise self.errors[-1]
+        return io.BytesIO(json.dumps(self.answers[key]).encode())
+
+    def short(self) -> list[str]:
+        return [f"{method} {url.rsplit('/', 1)[-1]}" for method, url in self.requests]
+
+
+class TestKillSwitch(unittest.TestCase):
+    def setUp(self):
+        self.killswitch = load_killswitch()
+        self.armed = {"KILLSWITCH_ARMED": "1"}
+
+    def spend(self, google, cost=11.0):
+        message = base64.b64encode(json.dumps({"costAmount": cost, "budgetAmount": 10.0}).encode())
+        event = type("Event", (), {"data": {"message": {"data": message}}})()
+        environment = {"PROJECT_ID": "p", "REGION": "r", "SERVICE": "site", "GPU_JOB": "gpu", **self.armed}
+        self.addCleanup(lambda: [error.close() for error in google.errors])
+        with patch.dict("os.environ", environment), patch("urllib.request.urlopen", google.open):
+            with patch("builtins.print"):
+                self.killswitch.stop_spending(event)
+
+    def test_running_gpu_jobs_are_cancelled_first_then_the_site_goes_offline(self):
+        google = FakeGoogle()
+        self.spend(google)
+        self.assertEqual(
+            google.short(),
+            [
+                "GET executions",
+                "GET executions?pageToken=page-2",  # every page of executions, not just the first
+                "POST running-2:cancel",
+                "GET site:getIamPolicy",
+                "POST site:setIamPolicy",
+            ],
+        )
+
+    def test_each_step_is_tried_even_when_another_fails(self):
+        cases = {
+            "the executions cannot be listed": (("GET", f"{FakeGoogle.JOB}/executions"), "POST site:setIamPolicy"),
+            "the access cannot be read": (("GET", f"{FakeGoogle.SERVICE}:getIamPolicy"), "POST running-2:cancel"),
+        }
+        for case, (failing, still_done) in cases.items():
+            with self.subTest(case):
+                google = FakeGoogle(failing=(failing,))
+                with self.assertRaises(RuntimeError) as raised:  # so the function's logs show it failed
+                    self.spend(google)
+                self.assertIn(still_done, google.short())
+                self.assertIn("500", str(raised.exception))
+
+    def test_under_budget_or_unarmed_nothing_is_touched(self):
+        google = FakeGoogle()
+        self.spend(google, cost=9.99)
+        self.assertEqual(google.requests, [])
+        self.armed = {"KILLSWITCH_ARMED": "0"}  # the default (deploy/config.sh): it only logs
+        self.spend(google)
+        self.assertEqual(google.requests, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -28,6 +28,7 @@ This deployment runs **Flex only** (`MODELS="flex"` in `deploy/config.sh`) for t
 | Translation and summaries | On when a Gemini key is stored (setup asks for it); Gemini runs on your API key | `VAANI_ALLOW_GEMINI` |
 | Search: finding words | Always | — |
 | Search: similar meaning and questions | With translation: on when a Gemini key is stored | `VAANI_ALLOW_GEMINI` |
+| Most requests sent to Gemini in a day (UTC) | No limit | `GEMINI_CALLS_PER_DAY` in `deploy/config.local.sh` |
 | Large uploads | Sent in 8 MB pieces, because Cloud Run caps one request at 32 MB | — |
 
 The site password is the account: everyone who signs in, on any device, sees, opens, renames and deletes the same talks, and **Sign out** (in Details) asks for the password again. Without a password, anyone with the address can. A browser's signed cookie only keeps a half-sent upload to that browser.
@@ -66,7 +67,7 @@ Main Cloud Run settings, all in `deploy/deploy.sh` and `deploy/config.sh`:
 
 ## Package versions
 
-The image installs `requirements.lock`, which pins every Python package to an exact version, so a rebuild installs what was tested and never a newer release. The checks on GitHub install `requirements-test.lock`, pinned to the same versions.
+The image installs `requirements.lock`, which pins every Python package to an exact version and lists the hashes of its files, so a rebuild installs what was tested: never a newer release, nor a file swapped in later. The checks on GitHub install `requirements-test.lock`, pinned to the same versions.
 
 - **After changing `requirements.txt`:** run `deploy/lock.sh` (it needs [uv](https://docs.astral.sh/uv/)). Packages already pinned keep their versions. A test fails if a package is missing from the lock.
 - **To upgrade on purpose:** run `deploy/lock.sh --upgrade` (or `--upgrade-package torch`), run the checks, then deploy. New pins rebuild the image's later layers, so that deploy downloads the models again and takes longer.
@@ -89,7 +90,7 @@ Check current rates on Google's [Cloud Run pricing page](https://cloud.google.co
 
 - **Monthly GPU limit:** the site starts no new transcriptions once the GPU job has run `GPU_HOURS_PER_MONTH` hours this month (default 5). The top bar shows this month's GPU time and its estimated cost. Each run's time is logged in the bucket under `usage/<month>/`.
 - **Alert emails** (set `ALERT_EMAIL`): when the GPU job runs more than `ALERT_GPU_HOURS_PER_DAY` hours in a day, or the website stays up more than `ALERT_WEB_HOURS_PER_DAY`.
-- **Budget and kill switch** (set `BILLING_ACCOUNT`; needs billing-account admin rights): a `BUDGET_GBP` monthly budget with emails at 50%, 90% and 100%. At 100% a small function takes the website offline and cancels any running GPU job.
+- **Budget and kill switch** (set `BILLING_ACCOUNT`; needs billing-account admin rights): a `BUDGET_GBP` monthly budget with emails at 50%, 90% and 100%. At 100% a small function cancels any running GPU job and takes the website offline, once armed with `KILLSWITCH_ARMED=1` (in `deploy/config.local.sh`; until then it only logs). Arm it only with `BUDGET_GBP` above what the month has cost so far, or the site goes offline at the next budget message.
 - **Pause and stop end the GPU job at once.** Pausing, stopping or deleting a run cancels its GPU job; the site keeps cancelling until Google confirms it has ended (for up to 5 minutes), and a website that restarts meanwhile still treats the run as paused and cancels any job left running. Resume starts a new job that carries on from the chunks already done, so nothing is billed while a run is paused.
 - **Never from your own computer:** the website uses the GPU job only when it runs on Cloud Run itself. `python app.py` always transcribes on the computer it runs on; the only outside service it calls is Gemini, for translation and summaries.
 - **Image cleanup:** only the newest 2 images are kept, and each build reuses the previous image's layers instead of downloading the models again.

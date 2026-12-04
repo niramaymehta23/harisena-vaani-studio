@@ -89,7 +89,7 @@ class TestPassword(HostedBase):
         self.assertEqual(client.get("/health").status_code, 200)
         with patch("web.server.time.sleep") as slowed:
             self.assertEqual(client.post("/login", data={"password": "wrong"}).status_code, 401)
-        slowed.assert_called_once()
+        slowed.assert_not_called()  # guesses are limited by count on the whole site, not by holding a server thread
         self.assertEqual(client.post("/login", data={"password": "open sesame"}).status_code, 302)
         self.assertEqual(client.get("/").status_code, 200)
         self.assertEqual(client.get("/api/history").status_code, 200)

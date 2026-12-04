@@ -2154,8 +2154,9 @@ def _gemini(path: str, key: str, body: dict | None = None) -> dict:
     request = urllib.request.Request(
         f"{GEMINI_API}/{path}",
         data=json.dumps(body).encode() if body is not None else None,
-        headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+        headers={"Content-Type": "application/json"},
     )
+    request.add_unredirected_header("x-goog-api-key", key)  # never passed on to where a redirect points
     try:
         with urllib.request.urlopen(request, timeout=180) as response:
             return json.loads(response.read())
