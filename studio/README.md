@@ -1,65 +1,146 @@
-# Studio
+# Studio: from an SRT to social-media clips
 
-Turns a translated talk into finished videos for YouTube and Instagram, using Claude Code on your Claude subscription.
-It runs on your own computer. The only thing that costs anything is the clips' illustrations, which Gemini draws for a
-few pence each.
+The second half of Vaani Studio. It takes a talk that the web app has already transcribed, translated and timed, and
+turns it into short clips (YouTube Shorts, Instagram Reels) and long clips (normal YouTube uploads), each with its
+title, description and caption.
 
-## Set up once
+## How it works
 
-You need Node.js, Python 3 and ffmpeg. Then, in this folder:
+The work is split between an AI agent and a tool, on purpose:
 
-```bash
-cd remotion && npm install
+- **The agent does the judgement.** Claude Code, working in this folder, follows a written workflow (`CLAUDE.md`). It
+  reads the whole talk, weighs every passage against your channel's clip rules, and proposes clips with a score and a
+  reason. You choose which to make. For each one it plans the video beat by beat and writes a storyboard: which scene
+  shows when, what text is on screen, which pictures appear.
+- **The tool does everything exact.** `tools/studio.py` never trusts the agent's numbers. It enforces the length
+  limits, moves every cut onto a real pause in the audio, removes long silences, blends the joins, times each graphic
+  to the moment its words are spoken, and checks every storyboard before anything renders: pacing, layouts that change
+  too often, graphics that appear before they are said, text in the areas the platforms cover with their buttons, and
+  captions that repeat what a graphic already shows.
+- **Remotion draws the videos.** `remotion/` is a React project with typed scene types (hook, punch, quote, compare,
+  list, story, picture, speaker, end) and nine designed looks. Captions break by phrase at the speaker's own pauses.
+- **Pictures are generated, cheaply.** Objects the talk names become illustrations from Gemini's image models, in the
+  clip's look: the cheap model first, and the expensive one only after the cheap one has failed, with every picture and
+  its model logged. Twelve looping animations are drawn in code by `tools/motions.py` and saved as Lottie files.
+- **Renders run wherever suits you.** On your own computer by default, or on another machine or in cloud sandboxes
+  (see [Where to render](#where-to-render)). Wherever it renders, the tool checks each finished video's size, length
+  and sound before it writes the post text.
+
+```mermaid
+flowchart TD
+    A[English SRT + summary + audio/video] --> B[new: take in the talk]
+    B --> C[Agent reads the talk against the clip rules]
+    C --> D[check: limits, pauses, duplicates]
+    D --> E{You pick the clips}
+    E --> F[prepare: cut, join, measure pauses]
+    F --> G[Agent plans and storyboards each clip]
+    G --> H[align + storyboard checks]
+    H --> I[pictures: Gemini, cheap model first]
+    I --> J[preview: a frame of every scene]
+    J --> K[render and check, then post text]
+    K --> L[deliver to outbox/]
 ```
 
-Copy `rules/clip_rules.example.md` to `rules/clip_rules.md` and write your channel's rules. The first render downloads a
-browser for Remotion, which takes a few minutes.
+## Set it up for your channel
 
-For the illustrations, keep a Gemini API key in the macOS Keychain, so that it is never in a file:
+You need Node.js, Python 3 and FFmpeg, and the project's Python environment from the main README. Then:
+
+```bash
+cd studio/remotion && npm install
+```
+
+Make the studio yours by copying the templates. Your copies stay out of Git:
+
+| Copy | To | What it holds |
+| --- | --- | --- |
+| `CLAUDE.example.md` | `CLAUDE.md` | The agent's workflow: how it finds, plans, storyboards and checks clips |
+| `rules/clip_rules.example.md` | `rules/clip_rules.md` | What makes a good clip for your audience; it grows as you correct the agent |
+| `rules/speakers.example.txt` | `rules/speakers.txt` | Your channel's speakers, so `--speaker` only accepts real names (optional) |
+| `../examples/channel.md` | `../data/channel.md` | Your channel profile: audience, names, terms, title style |
+
+For the illustrations, keep a Gemini API key in the macOS Keychain, so it is never in a file:
 
 ```bash
 security add-generic-password -a "$USER" -s harisena-gemini -w
 ```
 
-It asks for the key. On other systems, set `GEMINI_API_KEY` in the terminal instead.
+It asks for the key. On other systems, set `GEMINI_API_KEY` in the terminal instead. Rendering needs no key.
 
 ## For each talk
 
-1. In the web tool, fix the words, then run **Translate & write summary**.
-2. Download the **English SRT** from the English tab and the **summary MD** from the Summary & YouTube tab.
-3. Drop them into `inbox/`, along with the audio and the video if you have it.
-4. Open Claude Code in this `studio` folder and say **start**.
-5. Claude reads the whole talk and sends you a list of clips. Tell it which numbers to make.
-6. Watch the finished videos, then post them. Each clip's folder has its video and a `post.md` with the title,
-   description and caption.
+1. In the web app, fix the words, then run **Translate & summarise**.
+2. Download the **English SRT** and the **summary** from the talk's page.
+3. Drop them into `inbox/`, with the audio and the video if you have them.
+4. Open Claude Code in this folder and say **start**.
+5. The agent sends a numbered list of clips. Reply with the numbers to make.
+6. Finished, checked clips are copied to `outbox/<label> (<title>)/`, each video beside its `.post.md`, with the talk's
+   SRT and YouTube text the first time. Take them from there and empty the folder.
 
-The whole talk is yours to upload as it is, with the English SRT. The summary has its title and description.
+Shorts and Reels are 1080x1920 and 0:30 to 3:00. Long clips are 1920x1080, over 3:00 and up to 10:00. The tool enforces
+these limits; they are not left to the agent.
 
-## What ends up where
+## Where to render
+
+A render is the slow step: Remotion draws every frame in Chrome, one tab at a time. A Short takes minutes; a ten-minute
+clip takes much longer. Everything a render reads is in the talk's `talk.json` and the clip's own folder, so it can run
+on any machine with the studio's code, Node.js 22 or later, Python 3.10 or later and FFmpeg. It calls no paid service
+and needs no key. Choose one of these, and tell your agent which.
+
+**1. On this computer.** Nothing more to set up, and it costs nothing. Clips render one after another, so keep the
+computer awake and plugged in for long ones. This is what `render` does unless you say otherwise.
 
 ```text
-inbox/                          drop files here
-rules/clip_rules.md             what makes a good clip; keeps improving
-talks/<YouTube title>/
-  source/                       your files, renamed after the title
-  lines.txt                     the talk, sentence by sentence, with times
-  clips.md                      the list of clips to choose from
-  pictures/                     the illustrations, by look, shared by the clips
-  pictures-log.md               every illustration made, and which model made it
-  motions/                      Lottie files of the talk's own, if it has any
-  clips/<number>-<clip title>/
-    <title>.mp4                 the finished video
-    post.md                     title, description and caption
-    storyboard.json             the plan for the video
-    preview/                    a frame of each scene
-archive/                        earlier talks and their clips, kept as they were
-remotion/                       how the videos look: nine looks (src/looks.ts, src/manners/), and the moving pictures
-                                (src/motion.tsx, src/motions/)
-tools/studio.py                 names, limits, cuts, checks and rendering
-tools/motions.py                draws the moving pictures, as Lottie files
+Render clips 3 and 5 of "<talk>" on this computer with tools/studio.py render.
 ```
 
-Shorts and Reels are 1080x1920 and 0:30 to 3:00. Long clips are 1920x1080 and over 3:00, up to 10:00. The limits are
-checked by the tool as well as being given to Claude.
+**2. On another computer you control.** A desktop at home, a spare machine or a rented cloud server from any provider.
+It keeps your own computer free, and a faster machine renders sooner.
 
-Your talks, the archive, media and clip rules stay out of Git. `CLAUDE.md` holds the instructions Claude follows.
+```text
+Render clips 3 and 5 of "<talk>" on <machine>, which you can reach with ssh <host>.
+1. The first time, copy the studio's code there: tools/ and remotion/ without node_modules. Run npm ci in remotion/.
+   Copy the code again whenever it changes here, so the render matches the preview.
+2. Copy talks/<talk>/talk.json, talks/<talk>/motions/ if it exists, and each chosen clip's folder from
+   talks/<talk>/clips/ to the same places there. Nothing else: no source recordings, rules, keys or other talks.
+3. Run python3 tools/studio.py render "<talk>" 3 5 there. It checks each video as it does here.
+4. Copy each clip's .mp4 and post.md back into its folder here, then look at the frames as usual.
+```
+
+**3. In throwaway cloud sandboxes, one per clip, all at once.** Any service that starts a container on demand and lets
+you copy files in and out. Every clip renders at the same time, so a batch takes about as long as its longest clip.
+You pay for each sandbox while it runs.
+
+```text
+Render clips 3 and 5 of "<talk>" on <service>, one sandbox per clip, all at the same time.
+1. Build an image once: Node.js 22 on Debian, the system libraries Remotion lists for Linux, fonts-liberation, FFmpeg
+   and Python 3, with npm ci already run in remotion/ and Remotion's browser already fetched. Build it again only when
+   remotion/package.json or package-lock.json change.
+2. For each clip, start a sandbox from that image with a label of your own and an automatic expiry of a few hours.
+   Copy in the studio's code (tools/ and remotion/ without node_modules) and the clip's files, as in a render on
+   another computer.
+3. Run python3 tools/studio.py render "<talk>" <number> in it, and copy the .mp4 and post.md back into the clip's
+   folder here.
+4. Delete each sandbox as soon as its clip is back, and also when anything fails. Delete only sandboxes with your label.
+   Sign in with the service's own command-line login; never put a key in a file.
+```
+
+## What lives where
+
+```text
+CLAUDE.example.md               the agent's workflow (template)
+rules/*.example.*               clip rules and speaker list (templates)
+tools/studio.py                 names, limits, cuts, checks, pictures and rendering
+tools/motions.py                draws the moving pictures as Lottie files
+remotion/                       the videos: scenes (src/scenes.tsx), the nine looks (src/looks.ts, src/manners/),
+                                captions and layout (src/parts.tsx, src/theme.ts), moving pictures (src/motions/)
+```
+
+Kept on your computer only, and out of Git:
+
+```text
+inbox/                          files waiting to be taken in
+talks/<title>/                  each talk: its source files, lines, clip list, pictures, storyboards, previews, videos
+outbox/                         finished clips waiting to be handed on
+archive/                        earlier talks, kept as they were
+CLAUDE.md, rules/*              your own workflow, clip rules and speakers
+```

@@ -146,7 +146,7 @@ class TestWordSearch(SearchBase):
             ("vaat", "gl", 0),
             ("talk", "en", 0),
             ("vat", "gl", 0),
-            ("nirmay", "gl", 5),
+            ("sures", "gl", 5),
         ):
             with self.subTest(query):
                 result = self.find(query)
@@ -161,7 +161,7 @@ class TestWordSearch(SearchBase):
     def test_a_latin_query_finds_a_talk_without_gujlish(self):
         self.add_talk(1)
         self.start()
-        hit = self.find("nirmay")["talks"][0]["hits"][0]
+        hit = self.find("sures")["talks"][0]["hits"][0]
         self.assertEqual((hit["column"], hit["why"]), ("gu", ["spelling"]))
 
     def test_talk_names_and_summary_points_are_searched(self):
@@ -200,7 +200,7 @@ class TestMeaningSearch(SearchBase):
         self.add_talk(1, stages=("gujlish", "translation"))
         embedder = FakeEmbedder()
         self.start(embedder=embedder)
-        self.assertEqual(embedder.seen, ["આજે વાત હા નીરમય\nToday a talk Yes Nirmay"])  # Gujarati and English only
+        self.assertEqual(embedder.seen, ["આજે વાત હા સુરેસ\nToday a talk Yes Sures"])  # Gujarati and English only
         self.assertEqual(self.find("conversation")["talks"], [])  # words only unless asked
         result = self.find("conversation", meaning=1)
         self.assertEqual(result["meaning"], "on")
@@ -230,13 +230,13 @@ class TestQuestions(SearchBase):
         return response.json
 
     def test_an_answer_cites_the_talk_and_the_moment(self):
-        answers = FakeAnswers(json.dumps({"answer": "It was a talk with Nirmay [1][4].", "sources": [1]}))
+        answers = FakeAnswers(json.dumps({"answer": "It was a talk with Sures [1][4].", "sources": [1]}))
         self.start(embedder=FakeEmbedder(), answers=answers)
         reply = self.ask("What was the conversation about?")
         _, prompt = answers.prompts[0]
-        self.assertIn("આજે વાત હા નીરમય", prompt)
+        self.assertIn("આજે વાત હા સુરેસ", prompt)
         self.assertNotIn("ભોજન", prompt)  # only the passages retrieved for the question
-        self.assertEqual(reply["answer"], "It was a talk with Nirmay [1].")
+        self.assertEqual(reply["answer"], "It was a talk with Sures [1].")
         job_id = self.job_id(self.first)
         self.assertEqual(reply["citations"], [{
             "n": 1, "id": job_id, "title": None, "name": "talk001.wav", "kind": "line", "label": "", "time": "00:00",
@@ -282,7 +282,7 @@ class TestIncrementalUpdates(SearchBase):
         )
         self.idle()
         self.assertEqual([(talk, change.changed, change.added) for talk, change in self.calls], [(self.job, 1, 0)])
-        self.assertEqual(self.embedder.seen, ["આજે વાર્તા હા નીરમય"])
+        self.assertEqual(self.embedder.seen, ["આજે વાર્તા હા સુરેસ"])
         self.assertEqual(self.talk_ids(self.find("vaarta")), [self.job])
         self.assertEqual(self.talk_ids(self.find("story", meaning=1)), [self.job])
 
@@ -312,7 +312,7 @@ class TestIncrementalUpdates(SearchBase):
         ))  # fmt: skip
         self.idle()
         self.assertEqual({talk for talk, _ in self.calls}, {self.job})
-        self.assertEqual(self.embedder.seen, ["આજે વાત હા નીરમય\nToday a talk Yes Nirmay"])
+        self.assertEqual(self.embedder.seen, ["આજે વાત હા સુરેસ\nToday a talk Yes Sures"])
         self.assertEqual(self.talk_ids(self.find("today")), [self.job])
         with patch.dict("os.environ", {"GEMINI_API_KEY": "g"}):
             self.assertEqual(self.client.post(f"/api/jobs/{self.job}/summarize").status_code, 202)

@@ -32,11 +32,11 @@ from web.server import CATALOGUE_FILE, CATALOGUE_VERSION, RUN_FILE, ViewCache, c
 from web.settings import Settings
 
 VISITOR, STRANGER = "a" * 32, "b" * 32
-SEGMENTS = [{"start": 0, "end": 5, "text": "આજે વાત"}, {"start": 5, "end": 10, "text": "હા નીરમય"}]
-GUJLISH = [["aaje", "vaat"], ["ha", "nirmay"]]
+SEGMENTS = [{"start": 0, "end": 5, "text": "આજે વાત"}, {"start": 5, "end": 10, "text": "હા સુરેસ"}]
+GUJLISH = [["aaje", "vaat"], ["ha", "sures"]]
 ENGLISH = {"kind": "translation", "segments": [
     {"start": 0, "end": 5, "source": "આજે વાત", "text": "Today a talk"},
-    {"start": 5, "end": 10, "source": "હા નીરમય", "text": "Yes Nirmay"},
+    {"start": 5, "end": 10, "source": "હા સુરેસ", "text": "Yes Sures"},
 ]}  # fmt: skip
 ALL_STAGES = ("gujlish", "translation", "captions", "summary")
 
@@ -167,7 +167,7 @@ class CatalogueBase(unittest.TestCase):
             segments = [dict(segment) for segment in SEGMENTS]
             if suggestion:
                 segments[1]["suggestions"] = [
-                    {"start": 1, "end": 2, "correct": "નિરામય", "correct_gujlish": "", "rule": "r1"}
+                    {"start": 1, "end": 2, "correct": "સુરેશ", "correct_gujlish": "", "rule": "r1"}
                 ]
             self.write_transcript(run_dir, segments)
         for stage in stages:
@@ -199,13 +199,13 @@ class CatalogueBase(unittest.TestCase):
                 ),  # fmt: skip
                 ".gujlish.txt": " ".join(" ".join(t) for t in tokens) + "\n",
             },
-            "translation": {".en.json": json.dumps(ENGLISH), ".en.txt": "Today a talk Yes Nirmay\n"},
+            "translation": {".en.json": json.dumps(ENGLISH), ".en.txt": "Today a talk Yes Sures\n"},
             "captions": {
                 ".en.captions.json": json.dumps(
                     {
                         "kind": "captions",
                         "english": english_key(ENGLISH),
-                        "captions": [{"start": 0, "end": 10, "text": "Today a talk. Yes Nirmay"}],
+                        "captions": [{"start": 0, "end": 10, "text": "Today a talk. Yes Sures"}],
                     }
                 ),  # fmt: skip
             },
@@ -305,7 +305,7 @@ class TestWarmRequests(CatalogueBase):
             again = self.open(job_id)
         trips["open again"] = counted.summary()
         self.assertEqual(again, first)  # the cached talk shows exactly what reading its files showed
-        self.assertEqual(first["translation_text"], "Today a talk Yes Nirmay\n")
+        self.assertEqual(first["translation_text"], "Today a talk Yes Sures\n")
         self.assertEqual(first["youtube"], {"title": "A talk", "description": "About it"})
         self.assertFalse(first["captions_stale"] or first["summary_stale"] or first["english_stale"])
         self.assertEqual(again, self.fresh_open(job_id))
@@ -359,7 +359,7 @@ class TestChangesShow(CatalogueBase):
         self.run_task(self.english_writes)
         after = self.open(self.job_id)
         self.assertEqual((after["translation"]["status"], after["captions"]["status"]), ("complete", "complete"))
-        self.assertEqual(after["translation_text"], "Today a talk Yes Nirmay\n")
+        self.assertEqual(after["translation_text"], "Today a talk Yes Sures\n")
         self.assertFalse(after["captions_stale"])
         self.assertEqual(self.history()[0]["translation"], {"status": "complete", "progress": 100})
         self.assertEqual(after, self.fresh_open(self.job_id))
@@ -367,7 +367,7 @@ class TestChangesShow(CatalogueBase):
 
     def test_a_stage_that_rewrites_the_gujlish(self):
         self.assertEqual(self.client.post(f"/api/jobs/{self.job_id}/gujlish", json={}).status_code, 202)
-        tokens = [["aaje", "vaat."], ["haa", "nirmay"]]
+        tokens = [["aaje", "vaat."], ["haa", "sures"]]
         self.run_task(lambda command: self.write_output(self.run_dir, "gujlish", tokens))
         after = self.open(self.job_id)
         self.assertEqual(after["gujlish_tokens"], tokens)
@@ -417,7 +417,7 @@ class TestChangesShow(CatalogueBase):
         with patch.object(ViewCache, "get", get):
             self.assertEqual(self.open(self.job_id)["translation"]["status"], "queued")
         after = self.open(self.job_id)
-        self.assertEqual(after["translation_text"], "Today a talk Yes Nirmay\n")
+        self.assertEqual(after["translation_text"], "Today a talk Yes Sures\n")
         self.assertEqual(after, self.fresh_open(self.job_id))
 
     def test_output_that_does_not_load_is_read_again_next_time(self):
@@ -455,7 +455,7 @@ class TestGpuResults(CatalogueBase):
         self.assertTrue(self.saved_runs()[0]["unsettled"])
         self.run_transcription(run_dir, SEGMENTS)
         opened = self.open(entry["id"])
-        self.assertEqual((opened["status"], opened["text"]), ("complete", "આજે વાત હા નીરમય\n"))
+        self.assertEqual((opened["status"], opened["text"]), ("complete", "આજે વાત હા સુરેસ\n"))
         self.assertEqual(self.history()[0]["status"], "complete")
         saved = self.saved_runs()[0]
         self.assertEqual((saved["status"], saved["txt"], saved["unsettled"]), ("complete", "talk001.flex.txt", True))
@@ -490,7 +490,7 @@ class TestGpuResults(CatalogueBase):
         with self.storage.counting() as trips:
             self.assertEqual(self.history()[0]["status"], "complete")
         self.assertEqual(trips.count("listing", self.transcripts), 0)
-        self.assertEqual(self.open(job_id)["text"], "આજે વાત હા નીરમય\n")
+        self.assertEqual(self.open(job_id)["text"], "આજે વાત હા સુરેસ\n")
         meta = json.loads((run_dir / RUN_FILE).read_text(encoding="utf-8"))
         self.assertNotIn("execution", meta)
         self.assertEqual(meta["pending"], ["gujlish"])
@@ -574,6 +574,9 @@ class TestRestarts(CatalogueBase):
         self.assertEqual(len(self.executor.tasks), 1)
 
     def test_changes_made_without_this_server_show_after_a_restart(self):
+        gemini = patch.dict("os.environ", {"GEMINI_API_KEY": "example-key"})  # the summary resumes only with Gemini
+        gemini.start()
+        self.addCleanup(gemini.stop)
         run_dir = self.add_talk(1)
         self.start()
         job_id = self.history()[0]["id"]
@@ -586,7 +589,7 @@ class TestRestarts(CatalogueBase):
         self.history()
         self.join_reconcile()
         self.assertEqual(self.history()[0]["translation"], {"status": "complete", "progress": 100})
-        self.assertEqual(self.open(job_id)["translation_text"], "Today a talk Yes Nirmay\n")
+        self.assertEqual(self.open(job_id)["translation_text"], "Today a talk Yes Sures\n")
         self.assertEqual([key for key, _ in self.executor.tasks[0][1][1]], ["summary"])
         self.assertEqual(self.saved_runs()[0]["done"], ["translation"])
 

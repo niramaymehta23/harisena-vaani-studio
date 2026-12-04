@@ -19,7 +19,7 @@ from threading import Lock
 
 from transcriber.files.storage import stage_paths
 from transcriber.files.subtitles import write_srt
-from transcriber.files.textutil import write_json
+from transcriber.files.textutil import print_event, write_json
 
 XLIT_REPO = "Singla0009/all-indic-transliteration"
 XLIT_REVISION = "23279e441f195f6a45296fcee84ac89b541254ff"  # weights only (no code); pinned so spellings stay stable
@@ -267,7 +267,7 @@ def main() -> None:
         overrides = load(args.dictionary)["gujlish"] if args.dictionary else {}
         engine = choose_engine(args.engine)
         fallback = XlitEngine() if engine.name == "gemini" and xlit_installed() else None
-        progress = (lambda event: print("ASR_EVENT " + json.dumps(event), flush=True)) if args.progress_json else None
+        progress = print_event if args.progress_json else None
         paths = run_gujlish(resolve_transcript(args.transcript), Transliterator(engine, overrides, fallback), progress)
     except STAGE_ERRORS as error:
         parser.exit(1, f"Error: {error}\n")

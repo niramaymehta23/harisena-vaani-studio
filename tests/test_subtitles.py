@@ -41,21 +41,21 @@ class TestSubtitles(unittest.TestCase):
 
     def test_cues_end_at_sentences_and_phrases(self):
         text = (
-            "Our real wealth is our children. We travel everywhere, across America and Canada, "
-            "Australia and New Zealand, all of it in one year. In one year!"
+            "Our best days are the holidays. We drove everywhere, across Spain and Portugal, "
+            "France and the Netherlands, all of it in one summer. In one summer!"
         )
         cues = [body.replace("\n", " ") for _, _, body in segment_cues({"start": 0.0, "end": 20.0, "text": text})]
         self.assertEqual(
             cues,
             [
-                "Our real wealth is our children.",
-                "We travel everywhere, across America and Canada, Australia and New Zealand,",
-                "all of it in one year. In one year!",
+                "Our best days are the holidays.",
+                "We drove everywhere, across Spain and Portugal, France and the Netherlands,",
+                "all of it in one summer. In one summer!",
             ],
         )
 
     def test_gujarati_without_punctuation_breaks_after_a_clause(self):
-        text = "આપણી સાચી મૂડી આપણાં બાળકો છે એના જીવનમાં સંસ્કારોનું જતન થાય અમે બધે જ ફરીએ છીએ America ફરીએ"
+        text = "આપણો સાચો આનંદ આપણો બગીચો છે એમાં રોજ નવાં ફૂલોનું ધ્યાન રાખવાનું થાય અમે રોજ સવારે પાણી પાઈએ છીએ hose થી"
         cues = [body.replace("\n", " ") for _, _, body in segment_cues({"start": 0.0, "end": 9.0, "text": text})]
         self.assertTrue(cues[0].endswith("થાય"))
         self.assertEqual(" ".join(cues), text)

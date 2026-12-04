@@ -19,15 +19,15 @@ class TestEdits(unittest.TestCase):
         self.run_dir = root / "transcripts" / "talk" / "flex-mixed" / "20261014-120000-000001"
         self.run_dir.mkdir(parents=True)
         self.json = self.run_dir / "talk.flex.json"
-        segments = [{"start": 0, "end": 4, "text": "નીરમય આવ્યો, નીરમય!"}, {"start": 4, "end": 6, "text": "હા નીરમય"}]
+        segments = [{"start": 0, "end": 4, "text": "સુરેસ આવ્યો, સુરેસ!"}, {"start": 4, "end": 6, "text": "હા સુરેસ"}]
         self.json.write_text(json.dumps({"source": "talk.wav", "model": "flex", "mode": "mixed", "duration": 6.0,
                                          "segments": segments}, ensure_ascii=False), encoding="utf-8")  # fmt: skip
-        (self.run_dir / "talk.flex.txt").write_text("નીરમય આવ્યો, નીરમય! હા નીરમય\n", encoding="utf-8")
+        (self.run_dir / "talk.flex.txt").write_text("સુરેસ આવ્યો, સુરેસ! હા સુરેસ\n", encoding="utf-8")
         gujlish = {"kind": "gujlish", "engine": "indicxlit", "segments": [
-            {"start": 0, "end": 4, "tokens": ["nirmay", "aavyo,", "nirmay!"]}, {"start": 4, "end": 6, "tokens": ["ha", "nirmay"]}
+            {"start": 0, "end": 4, "tokens": ["sures", "aavyo,", "sures!"]}, {"start": 4, "end": 6, "tokens": ["ha", "sures"]}
         ]}  # fmt: skip
         (self.run_dir / "talk.flex.gujlish.json").write_text(json.dumps(gujlish), encoding="utf-8")
-        (self.run_dir / "talk.flex.gujlish.txt").write_text("nirmay aavyo, nirmay! ha nirmay\n", encoding="utf-8")
+        (self.run_dir / "talk.flex.gujlish.txt").write_text("sures aavyo, sures! ha sures\n", encoding="utf-8")
         for name, value in (("TRANSCRIPTS", root / "transcripts"), ("DATA", root), ("RECORDINGS", root / "recordings")):
             patcher = patch(f"transcriber.files.storage.{name}", value)
             patcher.start()
@@ -46,7 +46,7 @@ class TestEdits(unittest.TestCase):
         self.job_id = self.client.get("/api/history").json[0]["id"]
 
     def edit(self, **body):
-        fields = {"segment": 0, "start": 0, "end": 1, "heard": "નીરમય", "correct": "નિરામય"}
+        fields = {"segment": 0, "start": 0, "end": 1, "heard": "સુરેસ", "correct": "સુરેશ"}
         return self.client.post(f"/api/jobs/{self.job_id}/edit", json={**fields, **body})
 
     def status(self):
@@ -55,33 +55,31 @@ class TestEdits(unittest.TestCase):
     def test_status_carries_segments_and_aligned_gujlish(self):
         status = self.status()
         self.assertEqual(
-            status["segments"][1], {"start": 4, "end": 6, "text": "હા નીરમય", "fixes": [], "suggestions": []}
+            status["segments"][1], {"start": 4, "end": 6, "text": "હા સુરેસ", "fixes": [], "suggestions": []}
         )
-        self.assertEqual(status["gujlish_tokens"], [["nirmay", "aavyo,", "nirmay!"], ["ha", "nirmay"]])
+        self.assertEqual(status["gujlish_tokens"], [["sures", "aavyo,", "sures!"], ["ha", "sures"]])
         self.assertEqual(status["gujlish"]["status"], "complete")
 
     def test_fix_everywhere_rewrites_files_and_remembers(self):
-        response = self.edit(correct_gujlish="Niramay", everywhere=True)
+        response = self.edit(correct_gujlish="Suresh", everywhere=True)
         self.assertEqual(response.json, {"replaced": 3, "remembered": True})
-        self.assertEqual(
-            (self.run_dir / "talk.flex.txt").read_text(encoding="utf-8"), "નિરામય આવ્યો, નિરામય! હા નિરામય\n"
-        )
-        self.assertIn("નિરામય આવ્યો", (self.run_dir / "talk.flex.srt").read_text(encoding="utf-8"))
+        self.assertEqual((self.run_dir / "talk.flex.txt").read_text(encoding="utf-8"), "સુરેશ આવ્યો, સુરેશ! હા સુરેશ\n")
+        self.assertIn("સુરેશ આવ્યો", (self.run_dir / "talk.flex.srt").read_text(encoding="utf-8"))
         status = self.status()
-        self.assertEqual(status["gujlish_tokens"], [["Niramay", "aavyo,", "Niramay!"], ["ha", "Niramay"]])
-        self.assertEqual(status["gujlish_text"], "Niramay aavyo, Niramay! ha Niramay\n")
+        self.assertEqual(status["gujlish_tokens"], [["Suresh", "aavyo,", "Suresh!"], ["ha", "Suresh"]])
+        self.assertEqual(status["gujlish_text"], "Suresh aavyo, Suresh! ha Suresh\n")
         saved = json.loads(self.dictionary.read_text(encoding="utf-8"))
         correction = saved["corrections"][0]
         self.assertEqual(
-            (correction["heard"], correction["correct"], correction["heard_gujlish"]), ("નીરમય", "નિરામય", "nirmay")
+            (correction["heard"], correction["correct"], correction["heard_gujlish"]), ("સુરેસ", "સુરેશ", "sures")
         )
-        self.assertEqual(correction["examples"][0]["context"], "નીરમય આવ્યો, નીરમય!")
+        self.assertEqual(correction["examples"][0]["context"], "સુરેસ આવ્યો, સુરેસ!")
         self.assertNotIn("clip", correction["examples"][0])  # the recording is not on disk here
-        self.assertEqual(saved["gujlish"], {"નિરામય": "Niramay"})
+        self.assertEqual(saved["gujlish"], {"સુરેશ": "Suresh"})
 
     def test_single_fix_without_remembering(self):
-        self.assertEqual(self.edit(start=2, end=3, heard="નીરમય!", remember=False).json["replaced"], 1)
-        self.assertEqual(self.status()["segments"][0]["text"], "નીરમય આવ્યો, નિરામય!")
+        self.assertEqual(self.edit(start=2, end=3, heard="સુરેસ!", remember=False).json["replaced"], 1)
+        self.assertEqual(self.status()["segments"][0]["text"], "સુરેસ આવ્યો, સુરેશ!")
         self.assertFalse(self.dictionary.exists())
 
     def test_stale_or_invalid_edits_are_refused(self):
@@ -94,13 +92,33 @@ class TestEdits(unittest.TestCase):
         self.app.extensions["asr_jobs"][self.job_id]["gujlish"] = {"status": "running"}
         self.assertEqual(self.edit().status_code, 409)
 
+    def test_a_fix_and_a_remembered_fix_have_a_size_limit(self):
+        """A fix rewrites the transcript under the site's one edit lock, and one that is remembered is applied to every
+        later transcription: neither may be of any size. A long passage can still be fixed without remembering it."""
+        transcript = self.json.read_text(encoding="utf-8")
+        for field in ("correct", "correct_gujlish"):
+            with self.subTest(field):
+                response = self.edit(remember=False, **{field: "ક" * 1001})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("1000 characters", response.json["error"])
+        self.assertEqual(self.json.read_text(encoding="utf-8"), transcript)
+        long = "ક" * 201
+        response = self.edit(correct=long)  # remembered, as the editor does unless told not to
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("200 characters", response.json["error"])
+        self.assertEqual(self.json.read_text(encoding="utf-8"), transcript)
+        self.assertEqual(self.edit(correct=long, remember=False).status_code, 200)
+        self.assertEqual(self.edit(heard=long, correct="સુરેશ").status_code, 400)  # what was heard counts too
+        self.assertEqual(self.edit(heard=long, correct="સુરેશ", remember=False).status_code, 200)
+        self.assertFalse(self.dictionary.exists())
+
     def test_english_made_before_a_fix_is_marked_stale(self):
         english = {"kind": "translation", "segments": [
-            {"start": 0, "end": 4, "source": "નીરમય આવ્યો, નીરમય!", "text": "Nirmay came, Nirmay!"},
-            {"start": 4, "end": 6, "source": "હા નીરમય", "text": "Yes Nirmay"},
+            {"start": 0, "end": 4, "source": "સુરેસ આવ્યો, સુરેસ!", "text": "Sures came, Sures!"},
+            {"start": 4, "end": 6, "source": "હા સુરેસ", "text": "Yes Sures"},
         ]}  # fmt: skip
         (self.run_dir / "talk.flex.en.json").write_text(json.dumps(english, ensure_ascii=False), encoding="utf-8")
-        (self.run_dir / "talk.flex.en.txt").write_text("Nirmay came", encoding="utf-8")
+        (self.run_dir / "talk.flex.en.txt").write_text("Sures came", encoding="utf-8")
         self.assertFalse(self.status()["english_stale"])
         self.edit()
         self.assertTrue(self.status()["english_stale"])
@@ -108,27 +126,27 @@ class TestEdits(unittest.TestCase):
     def test_english_of_an_older_transcript_is_current_without_its_cut_stops(self):
         # Transcripts made before cut full stops were dropped still have them; the translator reads them without.
         data = json.loads(self.json.read_text(encoding="utf-8"))
-        data["segments"][1]["text"] = "હા નીરમય."
+        data["segments"][1]["text"] = "હા સુરેસ."
         self.json.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         english = {"kind": "translation", "segments": [
-            {"start": 0, "end": 4, "source": "નીરમય આવ્યો, નીરમય!", "text": "Nirmay came, Nirmay!"},
-            {"start": 4, "end": 6, "source": "હા નીરમય", "text": "Yes Nirmay"},
+            {"start": 0, "end": 4, "source": "સુરેસ આવ્યો, સુરેસ!", "text": "Sures came, Sures!"},
+            {"start": 4, "end": 6, "source": "હા સુરેસ", "text": "Yes Sures"},
         ]}  # fmt: skip
         (self.run_dir / "talk.flex.en.json").write_text(json.dumps(english, ensure_ascii=False), encoding="utf-8")
-        (self.run_dir / "talk.flex.en.txt").write_text("Nirmay came", encoding="utf-8")
+        (self.run_dir / "talk.flex.en.txt").write_text("Sures came", encoding="utf-8")
         self.assertFalse(self.status()["english_stale"])
 
     def test_dictionary_listing_and_forgetting(self):
-        self.edit(correct_gujlish="niramay")
+        self.edit(correct_gujlish="suresh")
         entries = self.client.get("/api/dictionary").json
         self.assertEqual(entries["corrections"][0]["examples"], 1)
-        self.assertEqual(entries["gujlish"], {"નિરામય": "niramay"})
+        self.assertEqual(entries["gujlish"], {"સુરેશ": "suresh"})
         forget = "/api/dictionary/forget"
         self.assertEqual(
             self.client.post(forget, json={"correction": entries["corrections"][0]["id"]}).status_code, 200
         )
-        self.assertEqual(self.client.post(forget, json={"gujlish": "નિરામય"}).status_code, 200)
-        self.assertEqual(self.client.post(forget, json={"gujlish": "નિરામય"}).status_code, 404)
+        self.assertEqual(self.client.post(forget, json={"gujlish": "સુરેશ"}).status_code, 200)
+        self.assertEqual(self.client.post(forget, json={"gujlish": "સુરેશ"}).status_code, 404)
         self.assertEqual(self.client.get("/api/dictionary").json, {"corrections": [], "gujlish": {}})
 
     def test_a_fix_asks_in_future_unless_always_and_the_list_can_switch_it(self):
@@ -140,17 +158,17 @@ class TestEdits(unittest.TestCase):
         self.assertEqual(self.client.get("/api/dictionary").json["corrections"][0]["mode"], "always")
         self.assertEqual(self.client.post(mode, json={"correction": entry["id"], "mode": "x"}).status_code, 404)
         self.assertEqual(self.client.post(mode, json={"correction": "nope", "mode": "ask"}).status_code, 404)
-        self.edit(start=2, end=3, heard="નીરમય!", always=True)
+        self.edit(start=2, end=3, heard="સુરેસ!", always=True)
         self.client.post(mode, json={"correction": entry["id"], "mode": "ask"})
-        self.edit(segment=1, start=1, end=2, heard="નીરમય", always=False)
+        self.edit(segment=1, start=1, end=2, heard="સુરેસ", always=False)
         self.assertEqual(self.client.get("/api/dictionary").json["corrections"][0]["mode"], "ask")
 
     def test_rejecting_a_suggestion_keeps_the_words_and_records_where(self):
-        self.edit(start=2, end=3, heard="નીરમય!", remember=True)
+        self.edit(start=2, end=3, heard="સુરેસ!", remember=True)
         rule = json.loads(self.dictionary.read_text(encoding="utf-8"))["corrections"][0]["id"]
         data = json.loads(self.json.read_text(encoding="utf-8"))
         data["segments"][1]["suggestions"] = [
-            {"start": 1, "end": 2, "correct": "નિરામય", "correct_gujlish": "", "rule": rule}
+            {"start": 1, "end": 2, "correct": "સુરેશ", "correct_gujlish": "", "rule": rule}
         ]
         self.json.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
         self.assertEqual(self.status()["segments"][1]["suggestions"][0]["rule"], rule)
@@ -163,20 +181,20 @@ class TestEdits(unittest.TestCase):
             self.client.post(dismiss, json={"segment": 1, "start": 1, "end": 2, "rule": rule}).json, {"dismissed": True}
         )
         segment = self.status()["segments"][1]
-        self.assertEqual((segment["text"], segment["suggestions"]), ("હા નીરમય", []))
+        self.assertEqual((segment["text"], segment["suggestions"]), ("હા સુરેસ", []))
         saved = json.loads(self.dictionary.read_text(encoding="utf-8"))["corrections"][0]
-        self.assertEqual(saved["rejected"][0]["context"], "હા નીરમય")
+        self.assertEqual(saved["rejected"][0]["context"], "હા સુરેસ")
         self.assertEqual(self.client.get("/api/dictionary").json["corrections"][0]["rejected"], 1)
         self.assertEqual(
             self.client.post(dismiss, json={"segment": 1, "start": 1, "end": 2, "rule": rule}).status_code, 409
         )
 
     def test_suggestions_use_your_words(self):
-        self.edit(correct_gujlish="niramay")
-        response = self.client.get("/api/transliterate", query_string={"to": "gu", "text": "Niramay"})
-        self.assertEqual(response.json["options"], ["નિરામય"])
-        response = self.client.get("/api/transliterate", query_string={"to": "latin", "text": "નિરામય છે"})
-        self.assertEqual(response.json["options"], ["niramay che"])
+        self.edit(correct_gujlish="suresh")
+        response = self.client.get("/api/transliterate", query_string={"to": "gu", "text": "Suresh"})
+        self.assertEqual(response.json["options"], ["સુરેશ"])
+        response = self.client.get("/api/transliterate", query_string={"to": "latin", "text": "સુરેશ છે"})
+        self.assertEqual(response.json["options"], ["suresh che"])
         self.assertEqual(self.client.get("/api/transliterate?to=xx&text=a").status_code, 400)
 
     def test_gujlish_and_english_stages_queue_their_scripts(self):
@@ -210,7 +228,7 @@ class TestEdits(unittest.TestCase):
 
     def test_gujlish_downloads(self):
         with self.client.get(f"/api/jobs/{self.job_id}/download/gujlish-txt") as response:
-            self.assertEqual(response.get_data(as_text=True), "nirmay aavyo, nirmay! ha nirmay\n")
+            self.assertEqual(response.get_data(as_text=True), "sures aavyo, sures! ha sures\n")
         self.assertEqual(self.client.get(f"/api/jobs/{self.job_id}/download/gujlish-docx").status_code, 200)
         self.assertEqual(self.client.get(f"/api/jobs/{self.job_id}/download/gujlish-srt").status_code, 404)
 
@@ -251,7 +269,7 @@ class TestEdits(unittest.TestCase):
         ):
             response = self.word_audio(start=0, end=1)
         self.assertEqual(response.headers["X-Word-Timing"], "estimated")
-        rough = align.estimate_times("નીરમય આવ્યો, નીરમય!", 0, 4)
+        rough = align.estimate_times("સુરેસ આવ્યો, સુરેસ!", 0, 4)
         self.assertEqual(clip_audio.call_args.args, (recording, 0.0, rough[0]["end"] + 1.0))  # a second around
 
     def test_word_audio_needs_the_recording_and_current_words(self):

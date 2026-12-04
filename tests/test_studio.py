@@ -13,16 +13,16 @@ spec.loader.exec_module(studio)
 
 SRT = """1
 00:00:01,000 --> 00:00:05,000
-Why do we need satsang? When
-the body is ill
+Why do we need a mechanic? When
+the car is broken
 
 2
 00:00:05,000 --> 00:00:09,000
-you go to a doctor.
+you go to a garage.
 
 3
 00:00:20,000 --> 00:00:24,000
-But who cures the soul
+But who mends the bicycle
 """
 
 
@@ -43,13 +43,17 @@ class TestSubtitles(unittest.TestCase):
         cues = studio.parse_srt(SRT)
         self.assertEqual(len(cues), 3)
         self.assertEqual(cues[0]["start"], 1.0)
-        self.assertEqual(cues[0]["text"], "Why do we need satsang? When the body is ill")
+        self.assertEqual(cues[0]["text"], "Why do we need a mechanic? When the car is broken")
+
+    def test_markdown_emphasis_from_the_translation_is_dropped(self):
+        srt = "1\n00:00:01,000 --> 00:00:04,000\nif you taste *khaman dhokla*, and **this**\n"
+        self.assertEqual(studio.parse_srt(srt)[0]["text"], "if you taste khaman dhokla, and this")
 
     def test_lines_are_whole_sentences_across_cues(self):
         lines = studio.sentence_lines(studio.timed_words(studio.parse_srt(SRT)))
         self.assertEqual(
             [line["text"] for line in lines],
-            ["Why do we need satsang?", "When the body is ill you go to a doctor.", "But who cures the soul"],
+            ["Why do we need a mechanic?", "When the car is broken you go to a garage.", "But who mends the bicycle"],
         )
         self.assertEqual([line["line"] for line in lines], [1, 2, 3])
         self.assertLess(lines[0]["end"], lines[1]["start"] + 0.01)
@@ -58,7 +62,7 @@ class TestSubtitles(unittest.TestCase):
 
     def test_gujarati_subtitles_are_not_taken_for_english(self):
         self.assertTrue(studio.looks_english(studio.parse_srt(SRT)))
-        self.assertFalse(studio.looks_english([{"text": "સત્સંગ શા માટે જોઈએ"}]))
+        self.assertFalse(studio.looks_english([{"text": "મિકેનિક શા માટે જોઈએ"}]))
 
     def test_caption_pages_stay_short_and_inside_the_clip(self):
         words = studio.timed_words(studio.parse_srt(SRT))
@@ -67,7 +71,7 @@ class TestSubtitles(unittest.TestCase):
         self.assertTrue(all(len(page["text"]) <= 30 for page in pages))
         self.assertEqual(pages[0]["from"], 0.0)
         self.assertLessEqual(pages[-1]["to"], 8.0)
-        self.assertNotIn("soul", " ".join(page["text"] for page in pages))
+        self.assertNotIn("bicycle", " ".join(page["text"] for page in pages))
 
 
 class TestSpeechTiming(unittest.TestCase):
@@ -100,12 +104,12 @@ class TestCaptionBreaks(unittest.TestCase):
             {
                 "start": 0.0,
                 "end": 12.0,
-                "text": "That's why attending satsang is an investment: just an hour or two a week.",
+                "text": "That's why attending lessons is an investment: just an hour or two a week.",
             }
         ]
         words = studio.speech_words(cues, [(7.4, 8.4)])  # he pauses between "an" and "hour"
         pages = studio.caption_pages(words, 0.0, 12.0, max_chars=60)
-        self.assertEqual(pages[0]["text"], "That's why attending satsang is an investment:")
+        self.assertEqual(pages[0]["text"], "That's why attending lessons is an investment:")
         self.assertTrue(pages[1]["text"].startswith("just an hour"))
 
     def test_a_sentence_s_last_word_does_not_start_a_page(self):
@@ -113,34 +117,34 @@ class TestCaptionBreaks(unittest.TestCase):
             {
                 "start": 0.0,
                 "end": 12.0,
-                "text": '"You taught me maths, and that\'s why I passed with such good marks." Now, Swamiji '
-                "hadn't taught her maths for just one day.",
+                "text": '"You taught me swimming, and that\'s why I won the big race easily." Now, he '
+                "hadn't taught her swimming for just one day.",
             }
         ]
         pages = studio.caption_pages(studio.speech_words(cues, []), 0.0, 12.0, max_chars=60)
         texts = [page["text"] for page in pages]
-        self.assertIn("and that's why I passed with such good marks.\"", texts)
+        self.assertIn("and that's why I won the big race easily.\"", texts)
         self.assertTrue(all(len(text) <= 60 for text in texts))
-        self.assertFalse(any(text.startswith("marks") for text in texts))
+        self.assertFalse(any(text.startswith("easily") for text in texts))
 
     def test_that_break_prefers_a_comma_to_a_pause(self):
         cues = [
             {
                 "start": 0.0,
                 "end": 9.0,
-                "text": "When the results came, she passed with good marks— a great rank, she secured",
+                "text": "When the contest came, she raced with great speed— a great time, she secured",
             }
         ]
-        cues.append({"start": 10.0, "end": 11.0, "text": "a top rank."})  # he pauses briefly before "a top rank"
+        cues.append({"start": 10.0, "end": 11.0, "text": "a top spot."})  # he pauses briefly before "a top spot"
         pages = studio.caption_pages(studio.speech_words(cues, []), 0.0, 11.0, max_chars=84)
-        self.assertEqual(pages[-1]["text"], "she secured a top rank.")
+        self.assertEqual(pages[-1]["text"], "she secured a top spot.")
 
     def test_no_page_ends_on_a_small_word(self):
         cues = [
             {
                 "start": 0.0,
                 "end": 10.0,
-                "text": "He took off the gold chain from his neck and gave it to the boy right away",
+                "text": "He took off the wool scarf from his neck and gave it to the boy right away",
             }
         ]
         pages = studio.caption_pages(studio.speech_words(cues, []), 0.0, 10.0, max_chars=40)
@@ -149,12 +153,12 @@ class TestCaptionBreaks(unittest.TestCase):
 
     def test_a_clip_takes_the_words_of_its_own_lines(self):
         # the previous sentence's words are spoken late in their cue, but they belong to the line before the clip
-        cues = [{"start": 0.0, "end": 10.0, "text": "It's just an hour. There's a sabha every Saturday."}]
+        cues = [{"start": 0.0, "end": 10.0, "text": "It's just an hour. There's a class every Saturday."}]
         words = studio.speech_words(cues, [(0.0, 3.0)])
         lines = studio.sentence_lines(studio.timed_words(cues))
         span = (lines[1]["start"], lines[1]["end"])
         pages = studio.caption_pages(words, span[0], 10.0, max_chars=60, span=span)
-        self.assertEqual(pages[0]["text"], "There's a sabha every Saturday.")
+        self.assertEqual(pages[0]["text"], "There's a class every Saturday.")
 
 
 class TestLongPauses(unittest.TestCase):
@@ -187,16 +191,16 @@ class TestLongPauses(unittest.TestCase):
 class TestEmphasis(unittest.TestCase):
     def test_repeated_phrases_are_found_longest_first(self):
         pages = [
-            {"text": "One yojan means twelve kilometers.", "from": 10.0, "to": 12.0},
+            {"text": "One lap means fifty metres.", "from": 10.0, "to": 12.0},
             {"text": "Think about it.", "from": 12.0, "to": 14.0},
-            {"text": "One yojan means twelve kilometers!", "from": 15.0, "to": 17.0},
+            {"text": "One lap means fifty metres!", "from": 15.0, "to": 17.0},
         ]
         found = studio.repeated_phrases(pages)
-        self.assertEqual(found[0], {"text": "one yojan means twelve kilometers", "times": [10.0, 15.0]})
-        self.assertFalse(any(item["text"] == "twelve kilometers" for item in found))
+        self.assertEqual(found[0], {"text": "one lap means fifty metres", "times": [10.0, 15.0]})
+        self.assertFalse(any(item["text"] == "fifty metres" for item in found))
 
     def test_nothing_repeated_finds_nothing(self):
-        pages = [{"text": "A devotee brought a mango.", "from": 0.0, "to": 2.0}]
+        pages = [{"text": "A neighbour brought a mango.", "from": 0.0, "to": 2.0}]
         self.assertEqual(studio.repeated_phrases(pages), [])
 
 
@@ -205,7 +209,7 @@ class TestAlignGraphics(unittest.TestCase):
         return [{"text": word, "at": round(start + i * step, 2)} for i, word in enumerate(text.split())]
 
     def test_a_graphic_moves_to_when_its_words_are_said(self):
-        words = self.words("and imagine a well brim-full of water.", 64.0)
+        words = self.words("and imagine a glass brim-full of milk.", 64.0)
         board = {
             "scenes": [
                 {"type": "speaker", "from": 0.0, "to": 53.3},
@@ -214,7 +218,7 @@ class TestAlignGraphics(unittest.TestCase):
                     "from": 53.3,
                     "to": 62.0,
                     "setting": "water",
-                    "title": "Imagine a well brim-full of water",
+                    "title": "Imagine a glass brim-full of milk",
                 },
                 {"type": "speaker", "from": 62.0, "to": 80.0},
             ]
@@ -229,31 +233,31 @@ class TestAlignGraphics(unittest.TestCase):
         return {
             "scenes": [
                 {"type": "speaker", "from": 0.0, "to": 10.0},
-                {"type": "quote", "layout": "split", "from": 10.0, "to": 20.0, "text": "Could you please teach me?"},
-                {"type": "punch", "layout": "split", "from": 20.0, "to": 26.0, "text": "Where did he sit?"},
+                {"type": "quote", "layout": "split", "from": 10.0, "to": 20.0, "text": "Could you please help me?"},
+                {"type": "punch", "layout": "split", "from": 20.0, "to": 26.0, "text": "Where did he go?"},
                 {"type": "speaker", "from": 26.0, "to": 40.0},
             ]
         }
 
     def test_a_short_gap_stays_with_the_layout_before_it(self):
-        words = self.words("could you please teach me?", 10.2) + self.words("but where did he sit?", 22.5)
+        words = self.words("could you please help me?", 10.2) + self.words("but where did he go?", 22.5)
         board = self.split_board()
         studio.align_graphics(board, words, 40.0)
         self.assertEqual([s["type"] for s in board["scenes"]], ["speaker", "quote", "punch", "speaker"])
         self.assertEqual(board["scenes"][1]["to"], board["scenes"][2]["from"])
 
     def test_a_long_gap_goes_to_the_speaker(self):
-        words = self.words("could you please teach me?", 10.2) + self.words("but where did he sit?", 25.5)
+        words = self.words("could you please help me?", 10.2) + self.words("but where did he go?", 25.5)
         board = self.split_board()
         studio.align_graphics(board, words, 40.0, min_hold=4.0)
         self.assertEqual([s["type"] for s in board["scenes"]], ["speaker", "quote", "speaker", "punch", "speaker"])
 
     def test_a_graphic_covering_a_join_stays_on_it(self):
-        words = self.words("when the results came she passed", 49.5)
+        words = self.words("when the contest came she raced", 49.5)
         board = {
             "scenes": [
                 {"type": "speaker", "from": 0.0, "to": 48.6},
-                {"type": "quote", "from": 48.6, "to": 56.0, "text": "When the results came, she passed."},
+                {"type": "quote", "from": 48.6, "to": 56.0, "text": "When the contest came, she raced."},
                 {"type": "speaker", "from": 56.0, "to": 70.0},
             ]
         }
@@ -263,15 +267,13 @@ class TestAlignGraphics(unittest.TestCase):
         self.assertGreater(board["scenes"][1]["from"], 49.18)  # with no join there, it moves to the words
 
     def test_a_repeated_phrase_matches_the_saying_nearest_the_graphic(self):
-        words = self.words("one yojan means twelve kilometers.", 108.8) + self.words(
-            "one yojan means twelve kilometers!", 115.0
-        )
-        self.assertEqual(studio.spoken_at("Twelve kilometers!", words, 107, 125, near=114.9), 116.2)
-        self.assertEqual(studio.spoken_at("Twelve kilometers!", words, 100, 125, near=108.0), 110.0)
+        words = self.words("one lap means fifty metres.", 108.8) + self.words("one lap means fifty metres!", 115.0)
+        self.assertEqual(studio.spoken_at("Fifty metres!", words, 107, 125, near=114.9), 116.2)
+        self.assertEqual(studio.spoken_at("Fifty metres!", words, 100, 125, near=108.0), 110.0)
 
     def test_a_paraphrase_is_left_where_it_is(self):
-        words = self.words("he gave the chain without thinking twice", 10.0)
-        self.assertIsNone(studio.spoken_at("A completely full well", words, 0, 30))
+        words = self.words("he gave the scarf without thinking twice", 10.0)
+        self.assertIsNone(studio.spoken_at("A completely full glass", words, 0, 30))
 
     def test_early_graphics_are_reported(self):
         words = self.words("a complete waste of time", 39.0)
@@ -321,12 +323,12 @@ class TestCaptionEdges(unittest.TestCase):
 class TestNames(unittest.TestCase):
     def test_title_from_summary(self):
         self.assertEqual(
-            studio.youtube_title("# T\n\n## YouTube title\n\nWho cures the soul?\n"), "Who cures the soul?"
+            studio.youtube_title("# T\n\n## YouTube title\n\nWho fixes the old clock?\n"), "Who fixes the old clock?"
         )
         self.assertIsNone(studio.youtube_title("# T\n\n## Overview\n"))
 
     def test_safe_names(self):
-        self.assertEqual(studio.safe_name('Who cures the soul? <a/b>: "now"'), "Who cures the soul a b now")
+        self.assertEqual(studio.safe_name('Who fixes the old clock? <a/b>: "now"'), "Who fixes the old clock a b now")
         self.assertEqual(studio.safe_name("???"), "Untitled")
         self.assertLessEqual(len(studio.safe_name("word " * 50)), 90)
 
@@ -450,7 +452,7 @@ class TestStoryboards(unittest.TestCase):
         return {"style": "paper", "scenes": list(scenes), "post": good_post()}
 
     def hook(self, begin, end, **extra):
-        return {"type": "hook", "from": begin, "to": end, "headline": "Who cures the soul?", **extra}
+        return {"type": "hook", "from": begin, "to": end, "headline": "Who fixes the old clock?", **extra}
 
     def speaker(self, begin, end):
         return {"type": "speaker", "from": begin, "to": end}
@@ -459,7 +461,7 @@ class TestStoryboards(unittest.TestCase):
         return studio.check_storyboard(self.board(*scenes), clip or clip_info())[0]
 
     def test_a_good_storyboard_passes(self):
-        scenes = [self.hook(0, 20), self.speaker(20, 30), {"type": "end", "from": 30, "to": 60, "text": "Satsang"}]
+        scenes = [self.hook(0, 20), self.speaker(20, 30), {"type": "end", "from": 30, "to": 60, "text": "See you soon"}]
         errors, warnings = studio.check_storyboard(self.board(*scenes), clip_info())
         self.assertEqual(errors, [])
         self.assertTrue(any("stays up" in warning for warning in warnings))
@@ -486,7 +488,7 @@ class TestStoryboards(unittest.TestCase):
         self.assertTrue(any("`at`" in e for e in self.errors({**scene, "rows": [row, {**row, "at": 90}]})))
 
     def test_emphasis_must_be_in_the_text(self):
-        self.assertEqual(self.errors(self.hook(0, 60, emphasis=["SOUL"])), [])
+        self.assertEqual(self.errors(self.hook(0, 60, emphasis=["CLOCK"])), [])
         self.assertTrue(any("emphasis" in e for e in self.errors(self.hook(0, 60, emphasis=["body"]))))
 
     def test_post_limits(self):
@@ -502,7 +504,7 @@ class TestStoryboards(unittest.TestCase):
         self.assertTrue(any("needs a style" in e for e in studio.check_storyboard(board, clip_info())[0]))
 
     def test_split_layout_needs_a_video_and_speakers_take_no_layout(self):
-        split = {"type": "punch", "from": 4, "to": 60, "text": "Ego.", "layout": "split"}
+        split = {"type": "punch", "from": 4, "to": 60, "text": "Rain.", "layout": "split"}
         self.assertEqual(self.errors(self.hook(0, 4), split), [])
         no_video = self.errors(self.hook(0, 4), split, clip=clip_info(has_video=False))
         self.assertTrue(any("split scene" in e for e in no_video))
@@ -511,7 +513,7 @@ class TestStoryboards(unittest.TestCase):
         self.assertTrue(any("takes no layout" in e for e in self.errors(self.hook(0, 4), speaker)))
 
     def test_pacing_warnings(self):
-        scenes = [self.hook(0, 6), {"type": "punch", "from": 6, "to": 20, "text": "Worry."}, self.speaker(20, 60)]
+        scenes = [self.hook(0, 6), {"type": "punch", "from": 6, "to": 20, "text": "Rain."}, self.speaker(20, 60)]
         warnings = studio.check_storyboard(self.board(*scenes), clip_info())[1]
         self.assertTrue(any("Scene 1 (hook)" in w and "under 4.5s" in w for w in warnings))
         self.assertTrue(any("Scene 2 (punch)" in w and "under 8s" in w for w in warnings))
@@ -522,12 +524,12 @@ class TestStoryboards(unittest.TestCase):
         return [w for w in warnings if "holds only" in w or "a minute" in w]
 
     def test_a_short_cut_to_the_speaker_before_a_punchline_is_warned_about(self):
-        split = {"type": "quote", "layout": "split", "text": "Worry eats the mind."}
+        split = {"type": "quote", "layout": "split", "text": "Rain spoils the picnic."}
         scenes = [
             self.hook(0, 4),
             {**split, "from": 4, "to": 20},
             self.speaker(20, 22),
-            {"type": "punch", "from": 22, "to": 40, "text": "Worry."},
+            {"type": "punch", "from": 22, "to": 40, "text": "Rain."},
             self.speaker(40, 60),
         ]
         warnings = self.layout_warnings(*scenes)
@@ -535,13 +537,13 @@ class TestStoryboards(unittest.TestCase):
         self.assertIn("Scene 3: the speaker full screen holds only 2.0s", warnings[0])
 
     def test_a_flip_away_and_straight_back_is_called_a_jump(self):
-        scenes = [self.hook(0, 4), self.speaker(4, 20), {"type": "punch", "from": 20, "to": 23, "text": "Worry."}]
+        scenes = [self.hook(0, 4), self.speaker(4, 20), {"type": "punch", "from": 20, "to": 23, "text": "Rain."}]
         scenes.append(self.speaker(23, 60))
         (warning,) = self.layout_warnings(*scenes)
         self.assertIn("straight back", warning)
 
     def test_scenes_in_one_layout_are_one_hold(self):
-        split = {"type": "punch", "layout": "split", "text": "Worry."}
+        split = {"type": "punch", "layout": "split", "text": "Rain."}
         scenes = [self.hook(0, 4), {**split, "from": 4, "to": 6.5}, {**split, "from": 6.5, "to": 9}]
         scenes.append(self.speaker(9, 60))
         self.assertEqual(self.layout_warnings(*scenes), [])
@@ -550,15 +552,15 @@ class TestStoryboards(unittest.TestCase):
         scenes = [
             self.hook(0, 3),
             self.speaker(3, 30),
-            {"type": "punch", "from": 30, "to": 32.5, "text": "Worry."},
+            {"type": "punch", "from": 30, "to": 32.5, "text": "Rain."},
             self.speaker(32.5, 57),
-            {"type": "end", "from": 57, "to": 60, "text": "Satsang"},
+            {"type": "end", "from": 57, "to": 60, "text": "See you soon"},
         ]
         self.assertEqual(self.layout_warnings(*scenes, clip=clip_info(joins=[31.0])), [])
         self.assertEqual(len(self.layout_warnings(*scenes)), 1)
 
     def test_long_clips_hold_longer(self):
-        scenes = [self.hook(0, 4), self.speaker(4, 8.5), {"type": "punch", "from": 8.5, "to": 60, "text": "Worry."}]
+        scenes = [self.hook(0, 4), self.speaker(4, 8.5), {"type": "punch", "from": 8.5, "to": 60, "text": "Rain."}]
         self.assertEqual(self.layout_warnings(*scenes), [])
         self.assertEqual(len(self.layout_warnings(*scenes, clip=clip_info(format="long"))), 1)
 
@@ -570,23 +572,23 @@ class TestStoryboards(unittest.TestCase):
         self.assertTrue(any("a minute" in w for w in self.layout_warnings(*scenes)))
 
     def test_icons_are_checked_by_name(self):
-        known = {"heart", "hands-praying", "cube-3-d"}
+        known = {"heart", "first-aid-kit", "cube-3-d"}
         with mock.patch.object(studio, "icon_names", return_value=known):
             rows = [
                 {"left": "Body", "right": "Doctor", "left_icon": "heart"},
-                {"left": "Soul", "right": "Saint", "icon": "hands-praying"},
+                {"left": "Pet", "right": "Vet", "icon": "first-aid-kit"},
             ]
             compare = {"type": "compare", "from": 0, "to": 60, "title": "Healers", "rows": rows}
             self.assertEqual(self.errors(compare), [])
-            rows[1]["icon"] = "halo"
-            self.assertTrue(any("'halo'" in e for e in self.errors(compare)))
-            rows[1]["icon"] = "HandsPraying"
+            rows[1]["icon"] = "bandage"
+            self.assertTrue(any("'bandage'" in e for e in self.errors(compare)))
+            rows[1]["icon"] = "FirstAidKit"
             self.assertTrue(any("kebab-case" in e for e in self.errors(compare)))
 
     def test_scenes_take_no_lone_icon(self):
-        with mock.patch.object(studio, "icon_names", return_value={"hands-praying"}):
+        with mock.patch.object(studio, "icon_names", return_value={"first-aid-kit"}):
             self.assertTrue(
-                any("no longer takes an icon" in e for e in self.errors(self.hook(0, 60, icon="hands-praying")))
+                any("no longer takes an icon" in e for e in self.errors(self.hook(0, 60, icon="first-aid-kit")))
             )
 
     def test_art_is_one_to_three_known_icons(self):
@@ -630,7 +632,7 @@ class TestStoryboards(unittest.TestCase):
         self.assertTrue(any("would show a person" in e for e in errors))
         names, errors = studio._check_pictures({"shawl": "a richly embroidered golden shawl, folded"})
         self.assertEqual((names, errors), ({"shawl"}, []))
-        self.assertTrue(studio._check_pictures({"Gold Chain": "a heavy gold chain necklace"})[1])
+        self.assertTrue(studio._check_pictures({"Brass Key": "a heavy old brass door key"})[1])
         self.assertTrue(studio._check_pictures({"tv": "tv"})[1])
 
     def test_unused_pictures_are_flagged(self):
@@ -668,7 +670,7 @@ class TestStoryboards(unittest.TestCase):
         names = studio.icon_names()
         if names is None:
             self.skipTest("Remotion's packages aren't installed")
-        self.assertIn("hands-praying", names)
+        self.assertIn("heart", names)
         self.assertIn("first-aid-kit", names)
 
 
@@ -680,13 +682,13 @@ class TestHoldsBySpeech(unittest.TestCase):
         return studio.check_storyboard(board, clip or clip_info(), pauses=pauses)[1]
 
     def hook(self, begin, end):
-        return {"type": "hook", "from": begin, "to": end, "headline": "Who cures the soul?"}
+        return {"type": "hook", "from": begin, "to": end, "headline": "Who fixes the old clock?"}
 
     def speaker(self, begin, end):
         return {"type": "speaker", "from": begin, "to": end}
 
     def split(self, begin, end):
-        return {"type": "punch", "layout": "split", "from": begin, "to": end, "text": "Worry eats the mind."}
+        return {"type": "punch", "layout": "split", "from": begin, "to": end, "text": "Rain spoils the picnic."}
 
     def story(self, begin, end, *ats, **extra):
         lines = [{"text": f"Beat {n}", "at": at} for n, at in enumerate(ats, 1)]
@@ -701,7 +703,7 @@ class TestHoldsBySpeech(unittest.TestCase):
             self.assertIsNone(studio.clip_pauses(Path(folder), 60.0))
 
     def test_pacing_counts_the_time_he_talks(self):
-        long_card = {"type": "punch", "from": 4, "to": 14, "text": "Worry."}
+        long_card = {"type": "punch", "from": 4, "to": 14, "text": "Rain."}
         warnings = self.check(self.hook(0, 4), long_card, self.speaker(14, 60), pauses=[(6.0, 10.0)])
         self.assertFalse(any("Scene 2 (punch) stays up for" in w for w in warnings))
         longer = {**long_card, "to": 16}
@@ -720,7 +722,7 @@ class TestHoldsBySpeech(unittest.TestCase):
         self.assertEqual([w for w in self.check(*scenes, pauses=[(21.0, 23.0)]) if "speaks for only" in w], [])
 
     def test_the_hook_a_join_cover_and_the_end_card_may_hold_a_pause(self):
-        end = {"type": "end", "from": 54, "to": 60, "text": "Satsang"}
+        end = {"type": "end", "from": 54, "to": 60, "text": "See you soon"}
         scenes = [self.hook(0, 6), self.speaker(6, 20), self.story(20, 26, 20.2), self.speaker(26, 54), end]
         pauses = [(0.5, 5.5), (20.5, 25.5), (54.5, 59.5)]
         warnings = self.check(*scenes, pauses=pauses, clip=clip_info(joins=[23.0]))
@@ -741,13 +743,13 @@ class TestHoldsBySpeech(unittest.TestCase):
         self.assertEqual([w for w in warnings if "pause (" in w], [])
 
     def test_without_the_sound_the_pacing_text_is_as_before(self):
-        card = {"type": "punch", "from": 10, "to": 20, "text": "Worry."}
+        card = {"type": "punch", "from": 10, "to": 20, "text": "Rain."}
         warnings = self.check(self.hook(0, 4), self.speaker(4, 10), card, self.speaker(20, 60), pauses=None)
         self.assertIn("Scene 3 (punch) stays up for 10s; keep it under 8s. Split it, or cut to the speaker.", warnings)
         self.assertFalse(any("speaks for only" in w or "pause (" in w for w in warnings))
 
     def test_a_pause_that_only_grazes_a_scene_does_not_repeat_the_number(self):
-        card = {"type": "punch", "from": 10, "to": 20.3, "text": "Worry."}
+        card = {"type": "punch", "from": 10, "to": 20.3, "text": "Rain."}
         warnings = self.check(self.hook(0, 4), self.speaker(4, 10), card, self.speaker(20.3, 60), pauses=[(20.1, 22.0)])
         self.assertTrue(any("Scene 3 (punch) stays up for 10s; keep it under 8s" in w for w in warnings))
 
@@ -758,7 +760,7 @@ class TestHoldsBySpeech(unittest.TestCase):
         self.assertIn("nothing new on screen for 3.8s", found[0])
 
     def test_only_the_hook_itself_may_hold_a_pause_still(self):
-        card = {"type": "punch", "from": 4, "to": 14, "text": "Worry."}
+        card = {"type": "punch", "from": 4, "to": 14, "text": "Rain."}
         warnings = self.check(self.hook(0, 4), card, self.speaker(14, 60), pauses=[(6.0, 10.0)])
         self.assertTrue(any("Scene 2 (punch) stays up through a 4.0s pause" in w for w in warnings))
 

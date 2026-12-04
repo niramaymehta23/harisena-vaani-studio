@@ -1,8 +1,10 @@
 import React from "react";
 import {
   AbsoluteFill,
+  Img,
   interpolate,
   spring,
+  staticFile,
   useCurrentFrame,
   useVideoConfig,
 } from "remotion";
@@ -23,7 +25,8 @@ import type { PictureScene, Setting } from "./types";
 // A picture scene is an illustrated moment from the story, the way a motion designer would stage it: a setting drawn
 // in layers of one colour (lighter far away, darker up close, each layer casting a shadow), a hero object in the
 // middle under light, and around it the words of the moment — a title, speech chips, a stamp. Everything is drawn here
-// in code; no images are generated.
+// in code, unless the storyboard gives the scene a generated backdrop: a picture of the whole place in the look's own
+// manner, which the drawn settings can't match beside the generated pictures.
 
 const mixHex = (a: string, b: string, t: number) => {
   const p = (h: string) =>
@@ -541,15 +544,52 @@ export const Picture: React.FC<{ scene: PictureScene; frames: number }> = ({
     ...clamp,
     easing: OUT,
   });
+  // Engraving prints the backdrop as a plate inside its ruled frame, as in an old book; the other looks fill the frame.
+  const plate = look.name === "engraving" ? 46 * unit : 0;
   return (
     <AbsoluteFill style={{ opacity: leave }}>
+      {scene.backdrop ? (
+        <div
+          style={{
+            position: "absolute",
+            inset: plate,
+            overflow: "hidden",
+            opacity: enter,
+            boxShadow: plate ? `inset 0 0 0 ${2 * unit}px ${look.ink}` : undefined,
+          }}
+        >
+          {/* a slow push in, so the still picture breathes */}
+          <Img
+            src={staticFile(`pictures/${scene.backdrop}.jpg`)}
+            style={{
+              width: "100%",
+              height: "100%",
+              objectFit: "cover",
+              scale: `${interpolate(frame, [0, frames], [1, 1.06], clamp)}`,
+            }}
+          />
+          {/* the title reads over a soft wash of the ground colour */}
+          {scene.title || scene.kicker ? (
+            <div
+              style={{
+                position: "absolute",
+                left: 0,
+                right: 0,
+                top: 0,
+                height: height * (vertical ? 0.3 : 0.36),
+                background: `linear-gradient(${look.ground}e6 0%, ${look.ground}b3 55%, transparent)`,
+              }}
+            />
+          ) : null}
+        </div>
+      ) : null}
       <AbsoluteFill
         style={{
           translate: `0px ${(1 - enter) * 60 * unit}px`,
           opacity: enter,
         }}
       >
-        <Scenery setting={scene.setting} />
+        {scene.backdrop ? null : <Scenery setting={scene.setting} />}
         {/* a soft wash of the ground colour where the captions sit, so their dark type reads cleanly over busy
             scenery such as lit windows; none when no caption shows, where it only faded the scenery */}
         {quiet ? null : (

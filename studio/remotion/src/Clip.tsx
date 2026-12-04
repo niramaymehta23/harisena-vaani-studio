@@ -377,10 +377,11 @@ const ClipBody: React.FC<ClipProps> = ({
   const active = scenes[index];
   const sceneFrame = frame - Math.round(active.from * fps);
   const place = placeOf(active, hasVideo);
+  const move = moving(scenes, index, sceneFrame, hasVideo);
   const moment = {
     beat: index,
     beatFrame: sceneFrame,
-    split: moving(scenes, index, sceneFrame, hasVideo).framed,
+    split: move.framed,
     splitWas: moving(scenes, index, 0, hasVideo).framed,
   };
   const index_of = (scene: Scene) => scenes.indexOf(scene);
@@ -443,6 +444,7 @@ const ClipBody: React.FC<ClipProps> = ({
         pages={captions}
         onVideo={place === "full" || (place === "half" && !vertical)}
         underVideo={place === "half" && !vertical}
+        underCard={move.fullness}
       />
       {hasAudio ? <Audio src={staticFile("audio.m4a")} /> : null}
     </AbsoluteFill>

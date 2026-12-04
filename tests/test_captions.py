@@ -16,7 +16,7 @@ from transcriber.english.llm import Completion, LLMError
 from transcriber.files.storage import stage_paths
 from transcriber.speech import align
 
-# Two recognized chunks that cut a phrase in two, as in the team's example.
+# Two recognized chunks that cut a phrase in two, as in the prompt's example.
 GU = [
     ("રાજાનો દીકરો રાજકુમાર", 0.0, 5.0),
     ("રાજ પરિવારમાં જન્મેલો એક દિવસમાં મોટો થાય?", 5.0, 10.0),
@@ -198,46 +198,41 @@ class TestReplies(unittest.TestCase):
         self.assertIsInstance(cap.parse_captions("no json here", self.TEXT, 10), str)
 
     def test_a_break_inside_a_dashed_word_or_other_quote_marks_keep_the_original_text(self):
-        original = "We came here—I\u2019m talking to parents—to live happily…"
+        original = "We got there—I\u2019m sure of it—just before the rain…"
         reply = {
             "captions": [
-                {"gu": 1, "text": "We came here-"},
-                {"gu": 2, "text": "I'm talking to parents— to live happily..."},
+                {"gu": 1, "text": "We got there-"},
+                {"gu": 2, "text": "I'm sure of it— just before the rain..."},
             ]
         }
         result = cap.parse_captions(json.dumps(reply, ensure_ascii=False), original, 5)
-        self.assertEqual(
-            self.texts(result, original), ["We came here—", "I\u2019m talking to parents—to live happily…"]
-        )
+        self.assertEqual(self.texts(result, original), ["We got there—", "I\u2019m sure of it—just before the rain…"])
 
     def test_a_caption_ending_mid_phrase_is_merged_into_the_next_when_both_fit(self):
         captions = [
-            {"text": "Swamiji's. And he knew", "span": (0, 4), "gu": 3},
-            {"text": "that not all bricks go into the foundation.", "span": (4, 11), "gu": 5},
-            {"text": "We came here—", "span": (11, 14), "gu": 7},
-            {"text": "I'm talking to parents,", "span": (13, 17), "gu": 8},
-            {"text": "and all of you who have come here today from so many places", "span": (17, 30), "gu": 9},
-            {
-                "text": "far and near, to listen to what Swamiji has been saying about it for years now.",
-                "span": (30, 45),
-            },
+            {"text": "Grandma's. And she knew", "span": (0, 4), "gu": 3},
+            {"text": "that not all seeds become tall trees.", "span": (4, 11), "gu": 5},
+            {"text": "We got there—", "span": (11, 14), "gu": 7},
+            {"text": "I'm sure of it,", "span": (13, 17), "gu": 8},
+            {"text": "and all of the people who came by today from the streets nearby", "span": (17, 30), "gu": 9},
+            {"text": "far and wide, to see the old clock in the square strike twelve at last.", "span": (30, 45)},
         ]
         merged = cap.join_split_phrases([{"gu": None, **c} for c in captions])
         self.assertEqual(
             [c["text"] for c in merged],
             [
-                "Swamiji's. And he knew that not all bricks go into the foundation.",
-                "We came here—",  # ends at a dash: a natural break, kept
-                "I'm talking to parents,",
-                "and all of you who have come here today from so many places",  # too long to join
-                "far and near, to listen to what Swamiji has been saying about it for years now.",
+                "Grandma's. And she knew that not all seeds become tall trees.",
+                "We got there—",  # ends at a dash: a natural break, kept
+                "I'm sure of it,",
+                "and all of the people who came by today from the streets nearby",  # too long to join
+                "far and wide, to see the old clock in the square strike twelve at last.",
             ],
         )
         self.assertEqual((merged[0]["span"], merged[0]["gu"]), ((0, 11), 3))
         dashed = cap.join_split_phrases(
-            [{"text": "We came here", "span": (0, 3), "gu": 1}, {"text": "—I'm here.", "span": (2, 4), "gu": 2}]
+            [{"text": "We got there", "span": (0, 3), "gu": 1}, {"text": "—I'm sure.", "span": (2, 4), "gu": 2}]
         )
-        self.assertEqual(dashed[0]["text"], "We came here—I'm here.")
+        self.assertEqual(dashed[0]["text"], "We got there—I'm sure.")
 
     def test_unusable_start_words_are_dropped_not_fatal(self):
         reply = json.dumps({"captions": [{"gu": "3", "text": GOOD[0]["text"]}, {"gu": 99, "text": GOOD[1]["text"]}]})
@@ -252,12 +247,12 @@ class TestReplies(unittest.TestCase):
         self.assertTrue(all(a == b for (_, a), (b, _) in zip(spans, spans[1:])))
 
     def test_an_over_long_caption_is_split_at_its_best_break(self):
-        text = "When this gathering was first started by Swamiji, it began with just three boys from the town."
+        text = "When this football club was first started by the coach, it began with just three boys from the town."
         pieces = cap.fit([{"chars": [0, len(text)], "gu": 4}], text)
         texts = self.texts(pieces, text)
         self.assertEqual(" ".join(texts), text)
         self.assertTrue(all(len(piece) <= cap.MAX_CUE_CHARS for piece in texts))
-        self.assertTrue(texts[0].endswith("Swamiji,"))
+        self.assertTrue(texts[0].endswith("coach,"))
         self.assertEqual([p["gu"] for p in pieces], [4, None])
 
 

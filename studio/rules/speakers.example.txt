@@ -1,0 +1,4 @@
+# Copy this file to speakers.txt and list your channel's speakers, one a line, spelled as data/channel.md spells
+# them. studio.py then accepts only these for --speaker. With no speakers.txt, any name is accepted.
+Speaker One
+Speaker Two

@@ -12,7 +12,8 @@ from transcriber.english.publish_common import read_text_file
 from transcriber.english.summarize import run_summary
 from transcriber.english.translate import STYLES, load_glossary, run_translation
 from transcriber.english.youtube import run_youtube
-from transcriber.files.storage import RECORDINGS, stage_paths
+from transcriber.files.storage import RECORDINGS, RUN_FILE, stage_paths
+from transcriber.files.textutil import print_event
 
 STAGE_ERRORS = (ImportError, OSError, RuntimeError, ValueError, LLMError, json.JSONDecodeError)
 
@@ -70,9 +71,6 @@ def resolve_transcript(path: Path) -> Path:
             return found[0]
         raise RuntimeError(f"Expected one transcript JSON in {path}, found {len(found)}; pass the file itself")
     raise FileNotFoundError(path)
-
-
-RUN_FILE = ".run.json"  # the web app's state file in a run folder (web.server.RUN_FILE)
 
 
 def find_recording(transcript_json: Path) -> Path | None:
@@ -177,7 +175,7 @@ def run_stages(transcript_json: Path, args, *, translate: bool, summarize: bool,
 def _progress_printer(as_json: bool):
     def show(event: dict) -> None:
         if as_json:
-            print("ASR_EVENT " + json.dumps(event), flush=True)
+            print_event(event)
         elif event["stage"] in {"translating", "aligning", "captioning", "summarizing", "describing"}:
             print(f"  {event['stage']} {event['done']}/{event['total']}", flush=True)
 

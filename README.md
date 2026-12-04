@@ -1,15 +1,84 @@
 # HariSena Vaani Studio
 
-Turn Gujarati and Gujarati–English talks into text on your own computer, then into everything you publish: Gujlish, natural spoken English, timed subtitles, a summary, YouTube details and short clips. Transcription runs on your computer; the English, summary and YouTube steps use Google's Gemini (needs your own Gemini API key; see [step 8](#translate-to-english-and-summarize-optional)).
+An AI pipeline that takes a recorded talk in Gujarati (or Gujarati mixed with English) and turns it into everything
+a channel publishes: an accurate, word-timed English SRT, a summary with key points, YouTube text, and then finished
+short and long clips for social media.
 
-- **Mixed-language transcripts.** Gujarati words come out in Gujarati script and English words in English letters, the way people actually speak.
-- **Gujlish too.** The same transcript in Latin letters ("kem cho"), word for word, made on your computer with AI4Bharat's IndicXlit.
-- **Search every talk.** Find words in Gujarati, Gujlish or English, however they are spelled, and jump to the moment they are said; with a Gemini key, also find passages about the same thing and ask questions answered from the talks.
-- **Fix words, and it learns.** Double-click a misheard word, type the right one in Gujarati or Gujlish, and the fix is saved to your dictionary, which corrects every later transcript automatically.
-- **Runs locally.** Transcription happens on your computer and your audio never leaves it. Only if you translate is the transcript *text* sent to Gemini.
-- **Browser app and command line.** Drop a file into the web page, or script it from the terminal.
-- **Handles long recordings.** Audio is cut at natural pauses, and an interrupted run picks up where it stopped.
-- **Exports.** Copy the text or download TXT, DOCX, or SRT subtitles with timestamps, for both the transcript and the English translation.
+It is two pipelines, built to hand off to each other:
+
+```mermaid
+flowchart LR
+    A[Recording] --> B[Speech recognition<br/>pause-aware chunks]
+    B --> C[Word fixes +<br/>learning dictionary]
+    C --> D[Gemini translation<br/>with context]
+    D --> E[Word-level alignment<br/>+ phrase-aware captions]
+    E --> F[English SRT, summary,<br/>key points, YouTube text]
+    F --> G[Clip finder<br/>agent + rules]
+    G --> H[Storyboard, checks,<br/>generated pictures]
+    H --> I[Remotion renders<br/>on cloud sandboxes]
+    I --> J[Shorts, Reels and<br/>long clips with posts]
+```
+
+## 1. From a recording to a ready-to-use SRT and summary
+
+Drop in an hour-long recording and get back subtitles you can upload as they are, plus the summary and key points.
+
+- **Speech recognition that keeps code-switching.** Indic-Transcribe Flex writes Gujarati words in Gujarati script and
+  English words in English letters, the way people actually speak. Audio streams through FFmpeg and is cut at real
+  pauses found with Silero VAD (with an energy-gate fallback), so no word is split between chunks; guards catch
+  repeated or implausibly dense output and re-decode just that chunk. Long runs resume where they stopped.
+- **Gujlish.** The same transcript in Latin letters ("kem cho"), word for word, from AI4Bharat's IndicXlit run locally
+  through CTranslate2, with the user's own spellings taking priority.
+- **Fix a word once, and it stays fixed.** Double-click a misheard word and type the right one in Gujarati or Gujlish.
+  The fix goes into a dictionary that applies to every later transcript. Because a word misheard once can be right
+  elsewhere, fixes ask before changing new transcripts, and each keeps evidence: the sentence, its time and a short
+  audio clip of that moment, so the decision is made by ear.
+- **Translation with context, not line by line.** Gemini translates the corrected Gujarati into natural spoken English
+  in windows that see the lines before and after, follow a channel profile and glossary for names and terms, and keep
+  the speaker's own titles exactly as said. Prompts escape transcript text, replies are validated, and work resumes
+  after an interruption.
+- **Captions timed to the speech.** The recording is force-aligned word by word with the transcript (CTC alignment with
+  a wav2vec2 model, on the CPU), so every English caption starts when its phrase is said, never during a pause. Gemini
+  only decides which words belong in the same caption; it never changes them.
+- **Summary and YouTube text.** An overview, main points by theme, key stories, quotes and names, plus a YouTube title,
+  description, chapters and tags, with YouTube's limits enforced in code.
+- **Search across every talk.** Find words in Gujarati, Gujlish or English however they are spelled (SQLite FTS5 with
+  script-aware normalisation and fuzzy matching), find passages by meaning (Gemini embeddings), or ask a question and get
+  an answer built only from cited passages, with each citation checked against what the model was given.
+- **Runs locally or hosted.** A Flask app on your own computer, or a small password-protected site on Google Cloud Run:
+  a CPU-only web service that starts a GPU job per recording, with a monthly GPU-hour cap, budget alerts and a kill
+  switch.
+
+## 2. From an SRT to social-media clips
+
+The studio (`studio/`) turns that SRT into finished clips. An AI agent does the editorial judgement; a deterministic
+tool does everything that must be exact.
+
+- **The agent reads the whole talk** against your channel's clip rules, proposes clips with a score and a reason for
+  each, and stops for you to pick. Nothing is rendered that you didn't choose.
+- **The tool keeps it honest.** `studio/tools/studio.py` checks every proposal: hard length limits, cuts moved onto real
+  pauses in the audio, overlaps merged, long silences removed, and joins blended so they sound like a breath.
+- **Planned, then storyboarded.** Each clip is planned beat by beat (hook, story, analogy, punchline), then written as a
+  storyboard of typed scenes. Every graphic is moved to the moment its words are spoken, and the checker warns about
+  layouts that change too fast, graphics that appear early, text in the platforms' button areas, and captions that
+  repeat what a graphic already shows.
+- **Generated pictures, cheaply.** Objects named in the talk become sticker illustrations from Gemini's image models:
+  the cheap model first, the expensive one only after it fails, with every picture logged. Twelve looping animations
+  are drawn in code (`studio/tools/motions.py`) as Lottie files.
+- **Nine designed looks** in Remotion and React (paper, engraving, editorial, pixel, folk, watercolour, riso, sketchbook,
+  clay), each drawing the same scene types in its own manner.
+- **Rendered wherever suits you.** On your own computer, on another machine, or in cloud sandboxes with every clip at
+  once. Each finished video is checked for size, length and sound before its title, description and caption are
+  written.
+
+See [studio/README.md](studio/README.md) for how it works and how to set it up for your own channel.
+
+## This repository and your own copy
+
+This repository is the engine only. Everything you make with it stays on your computer, and `.gitignore` keeps it out
+of Git: recordings, transcripts, the correction dictionary, your channel profile (`data/`), and the studio's talks,
+pictures, previews, renders, clip rules and agent instructions (`studio/talks/`, `studio/rules/`, `studio/CLAUDE.md`).
+The files in `examples/`, `studio/rules/*.example.*` and `studio/CLAUDE.example.md` are templates to copy and fill in.
 
 ## Contents
 
@@ -185,7 +254,7 @@ The transcript is saved as `data/transcripts/talk/flex-mixed/<date-time>/talk.fl
 
 After transcribing, the app can translate into **natural spoken English that keeps the speaker's tone**, and summarize the English into an overview, main points by theme, key stories, quotes and names. This uses **Google's Gemini** and needs your own Gemini API key. Without a key, transcription still works; only the English and summary stay off.
 
-**Privacy and cost:** only the transcript *text* is sent to Google, never the audio. Gemini charges per use; at Google's published prices a long recording usually costs well under a dollar. Check Google's data-use terms for your key's tier before sending private recordings.
+**Privacy and cost:** only the transcript *text* is sent to Google, never the audio. Gemini charges per use; at Google's published prices a long recording usually costs well under a dollar. To cap it, set `VAANI_GEMINI_CALLS_PER_DAY` to the most requests the app may send Gemini in a day (UTC); once they are used up, Gemini steps stop with a message until midnight UTC. Unset, there is no limit. Check Google's data-use terms for your key's tier before sending private recordings.
 
 ### 1. Get a Gemini API key (one time)
 
@@ -236,7 +305,7 @@ Tell it about your channel with plain-text files in `data/` (kept out of Git); c
 
 ### Clips and motion graphics
 
-Finding clips, storyboards and Remotion videos run in Claude Code on your own computer, not in this app. See [studio/README.md](studio/README.md).
+Finding clips, storyboards and Remotion videos run on your own computer, not in this app. See [studio/README.md](studio/README.md).
 
 ## Troubleshooting
 
@@ -263,10 +332,10 @@ harisena-vaani-studio/
 │   └── files/          #   run folders and paths, subtitles, shared text helpers
 ├── web/                # the browser app (Flask server, page, styles, script)
 ├── scripts/            # command-line tools: transcribe, translate, summarize, youtube, transliterate, evaluate
-├── studio/             # clips and motion graphics, run from Claude Code
+├── studio/             # the clip pipeline: agent workflow, checking tool, Remotion looks
 ├── examples/           # templates: channel.md, youtube_footer.txt, glossary.json, custom_words.json
 ├── deploy/             # Google Cloud Run setup and deploy scripts
-├── docs/               # design notes and development history
+├── docs/               # design notes and Cloud Run deployment
 ├── tests/              # automated tests (no model download needed)
 └── data/               # everything private, kept out of Git (the hosted site keeps the same files in its bucket)
     ├── recordings/     #   your recordings
@@ -289,7 +358,7 @@ python -m ruff format --check .
 
 To measure accuracy against a reference transcript, run `python scripts/evaluate.py reference.txt data/transcripts/.../talk.flex.txt --normalize`, which reports word and character error rates.
 
-Design decisions, what has and hasn't been verified, and open questions are in [docs/design-notes.md](docs/design-notes.md) and [docs/process-report.md](docs/process-report.md). See also [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Design decisions, what has and hasn't been verified, and open questions are in [docs/design-notes.md](docs/design-notes.md). See also [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 
 ## License and credits
 

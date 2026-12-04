@@ -11,6 +11,8 @@ DATA = Path(os.environ.get("VAANI_DATA_DIR") or ROOT / "data")
 RECORDINGS = DATA / "recordings"
 TRANSCRIPTS = DATA / "transcripts"
 PLOTS = DATA / "plots"
+RUN_FILE = ".run.json"  # in a run folder: the recording, its settings, and the steps still to finish
+RUN_STAMP = "%Y%m%d-%H%M%S-%f"  # a run folder's name: when it was started
 
 
 def run_label(model: str, mode: str) -> str:
@@ -21,7 +23,7 @@ def run_label(model: str, mode: str) -> str:
 def new_run(source: Path, model: str, mode: str) -> Path:
     folder = TRANSCRIPTS / source.stem / run_label(model, mode)
     folder.mkdir(parents=True, exist_ok=True)
-    run = folder / datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+    run = folder / datetime.now().strftime(RUN_STAMP)
     run.mkdir()
     return run
 

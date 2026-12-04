@@ -69,8 +69,8 @@ class Settings:
             gpu_job=_gpu_job(),
             project=os.environ.get("VAANI_PROJECT", "").strip(),
             region=os.environ.get("VAANI_REGION", "").strip(),
-            gpu_hours_per_month=_number("VAANI_GPU_HOURS_PER_MONTH", 5),
-            gpu_pounds_per_hour=_number("VAANI_GPU_POUNDS_PER_HOUR", 0.77),
+            gpu_hours_per_month=_number("VAANI_GPU_HOURS_PER_MONTH", cls.gpu_hours_per_month),
+            gpu_pounds_per_hour=_number("VAANI_GPU_POUNDS_PER_HOUR", cls.gpu_pounds_per_hour),
         )
         if settings.gpu_job and not (settings.project and settings.region):
             raise ValueError("VAANI_GPU_JOB needs VAANI_PROJECT and VAANI_REGION too")

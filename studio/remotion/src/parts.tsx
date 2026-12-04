@@ -50,7 +50,9 @@ const Fit: React.FC<{
         flexDirection: "column",
         alignItems: align,
         scale: scale < 1 ? `${scale}` : undefined,
-        transformOrigin: align === "center" ? "center" : "left center",
+        // Shrunk from its centre: from the left edge, a left-aligned block that had to shrink sat off-centre, with an
+        // empty band down the right of its area.
+        transformOrigin: "center",
       }}
     >
       {children}
@@ -282,7 +284,7 @@ const breakLines = (
       else if (LEADING.has(clean(last)) && to - from > 1) p += 0.3;
       if (hot[to - 1] && hot[to]) p += 1; // an emphasised phrase split: as bad as a word alone
       if (sentences > 1 && !SENTENCE_END.test(last)) p += 0.08;
-      // a new sentence's or clause's first word left at the end of a line ("this maths. Could", "Swamiji's life, we")
+      // a new sentence's or clause's first word left at the end of a line ("this week. Could", "the garden, we")
       if (to - from > 1 && SENTENCE_END.test(words[to - 2])) p += 0.6;
       else if (to - from > 1 && /,[”"’')]*$/.test(words[to - 2])) p += 0.6;
     }
@@ -951,14 +953,19 @@ export const revealFrames = (
       : Math.round(8 + (index / Math.max(1, items.length)) * frames * 0.6),
   );
 
+// A caption line's height, in its font size.
+export const CAPTION_LEADING = 1.22;
+
 // The English captions: always in the same place low in the frame, centred, with no box. Clean bold type with a soft
 // shadow. No word-by-word highlight: the timing inside a subtitle chunk is only estimated, so a lit word drifts off the
-// speech.
+// speech. In a Short, while he is on screen alone, a page sits centred in the open space under his video instead, and
+// glides between the two places as his video does.
 export const Captions: React.FC<{
   pages: CaptionPage[];
   onVideo: boolean;
   underVideo?: boolean; // a wide split scene: keep the captions under the video half, clear of the graphic
-}> = ({ pages, onVideo, underVideo = false }) => {
+  underCard?: number; // how far his video is on screen alone, 0 to 1 as it glides (`fullness`)
+}> = ({ pages, onVideo, underVideo = false, underCard = 0 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const look = useLook();
@@ -982,15 +989,24 @@ export const Captions: React.FC<{
   const shadow = light
     ? `0 ${size * 0.05}px ${size * 0.28}px rgba(0,0,0,0.55), 0 0 ${size * 0.06}px rgba(0,0,0,0.5)`
     : "none";
+  const paddingBottom = Math.max(
+    layout.captionBottom,
+    edges ? (edges.bottom + 46) * layout.unit : 0,
+  );
+  // how far up from its usual place the page moves to sit centred in the space under his video
+  const space = layout.captionSpace;
+  const height = lines.length * size * CAPTION_LEADING;
+  const bottom = layout.full.h - paddingBottom;
+  const centredBottom = space
+    ? (space.top + space.bottom + height) / 2
+    : bottom;
+  const lift = (bottom - centredBottom) * underCard;
   return (
     <AbsoluteFill
       style={{
         justifyContent: "flex-end",
         alignItems: "center",
-        paddingBottom: Math.max(
-          layout.captionBottom,
-          edges ? (edges.bottom + 46) * layout.unit : 0,
-        ),
+        paddingBottom,
         paddingRight: underVideo ? layout.full.w / 2 : 0,
       }}
     >
@@ -999,13 +1015,13 @@ export const Captions: React.FC<{
           ...fontStyle(look.caption),
           maxWidth: width,
           fontSize: size,
-          lineHeight: 1.22,
+          lineHeight: CAPTION_LEADING,
           textAlign: "center",
           whiteSpace: "nowrap",
           color: ink,
           textShadow: shadow,
           opacity: interpolate(pageFrame, [0, 4], [0, 1], clamp),
-          translate: `0px ${interpolate(pageFrame, [0, 6], [14, 0], { ...clamp, easing: OUT }) * layout.unit}px`,
+          translate: `0px ${interpolate(pageFrame, [0, 6], [14, 0], { ...clamp, easing: OUT }) * layout.unit - lift}px`,
         }}
       >
         {lines.map((line, k) => (

@@ -16,12 +16,13 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
 import time
 import unicodedata
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -38,9 +39,9 @@ from transcriber.english.captions import captions_current, captions_srt
 from transcriber.english.llm import LLMError, gemini_available
 from transcriber.english.summarize import UNTITLED
 from transcriber.english.youtube import shorten
-from transcriber.files.storage import ROOT, new_run, run_paths, stage_paths
+from transcriber.files.storage import ROOT, RUN_FILE, RUN_STAMP, new_run, run_paths, stage_paths
 from transcriber.files.subtitles import to_srt
-from transcriber.files.textutil import fmt_time, write_json
+from transcriber.files.textutil import EVENT_PREFIX, fmt_time, write_json
 from transcriber.speech import align
 from transcriber.speech.dictionary import (
     clip_audio,
@@ -57,6 +58,7 @@ from transcriber.speech.dictionary import load as load_dictionary
 from transcriber.speech.dictionary import save as save_dictionary
 from transcriber.speech.edits import load_gujlish, matches, replace_words, save_transcript
 from transcriber.speech.gujlish import KnownWordsOnly, Transliterator, XlitEngine, write_gujlish, xlit_installed
+from transcriber.speech.media import INPUT_OPTIONS, ffmpeg_env
 from web import usage
 from web.cloudjobs import CloudRunJobs, RemoteRun, run_remote
 from web.documents import markdown_docx, transcript_docx
@@ -71,16 +73,22 @@ LOG_TAIL_LINES = 12  # recent subprocess output kept for error messages
 # The last line of a Python traceback: the exception's name, then its message if any ("KeyError: 'summary_md'").
 CRASH_LINE = re.compile(r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt)(?:: .*)?")
 UPLOAD_CHUNK_BYTES = 8 * 1024**2  # Cloud Run caps a request body at 32 MiB, so large files arrive in pieces
+UPLOADS_FOLDER = "vaani-uploads"  # in the temporary folder (local disk, not the mounted bucket): see private_folder
+NO_LINKS = getattr(os, "O_NOFOLLOW", 0)  # an open that fails on a link instead of following it
+# Cloud Run's temporary folder is memory, so what waits there is limited. A browser sends one recording at a time:
+# it keeps at most this many uploads open, its oldest making way (an upload cancelled leaves its pieces behind).
+OPEN_UPLOADS_PER_BROWSER = 3
+OPEN_UPLOADS = 20  # on the whole site
+UPLOADS_BUDGET = 2  # and all of them together at most this many times the upload limit
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"queued", "loading", "transcribing"}
 SWEEP_EVERY_SECONDS = 600
-RUN_FILE = ".run.json"  # the recording, its settings, and the steps still to finish
+DELETED_FILE = ".deleted"  # in a run folder being removed, which no start then takes for a run (remove_folder)
 MAX_RESUMES = 3  # restarts in a row after which cut-short work waits for you instead of resuming itself
 STOP_GRACE_SECONDS = 10  # a stopped worker is killed if it is still running after this
 WORD_PAD = 0.4  # seconds of audio played around words whose times are known (a little of the next word helps)
 ROUGH_PAD = 1.0  # and around words whose times are estimated
 LEFTOVER_SECONDS = 3600  # unused recordings and empty run folders younger than this may belong to an upload under way
-EVENT_PREFIX = "ASR_EVENT "
 CATALOGUE_FILE = ".catalogue.json"  # every run, in the transcripts folder (create_app's catalogue)
 # A catalogue file of any other version is rebuilt from the run folders. Version 2 added the talks' names.
 CATALOGUE_VERSION = 2
@@ -88,6 +96,15 @@ CATALOGUE_VERSION = 2
 CATALOGUE_FIELDS = ("name", "model", "mode", "status", "progress", "message", "duration", "processed", "size")
 CATALOGUE_FIELDS += ("sha256", "started")
 TITLE_LIMIT = 120  # characters in a talk's name
+EDIT_LIMIT = 1000  # characters a word fix may put in: a whole passage at most
+# characters of a fix the dictionary remembers (what was heard, and what replaces it), as many as the editor suggests
+# spellings for: every later transcription applies each one
+RULE_LIMIT = 200
+# Bytes (UTF-8) in a recording's file name. Linux allows 255 a name, and the files of a talk's steps add up to 35 to
+# its stem (".<stem>.gujlish.en.captions.partial.jsonl"), and a copy's number 3 more.
+FILENAME_BYTES = 200
+SIGN_IN_FAILURES = 20  # wrong passwords on the whole site (SignInLimit) per this many seconds
+SIGN_IN_SECONDS = 15 * 60
 # Characters of finished talks' files kept in memory; parsed, they take about twice that in bytes (Nov 2026 talks).
 VIEW_CACHE_CHARS = 64 * 1024**2
 SEARCH_LIMIT = 500  # characters in a search or a question
@@ -99,11 +116,15 @@ GPU_LIMIT_MESSAGE = (
     "It resets on the 1st (UTC), or the site owner can raise it."
 )
 BUSY_MESSAGE = "A recording is already being transcribed. Pause or cancel it, or wait for it to finish."
+UPLOADS_FULL = "Too many recordings are being sent to this site just now. Try again in a few minutes."
 # Direction overrides and isolates: in a name they would turn the text shown after it around.
 BIDI_CONTROLS = frozenset("‪‫‬‭‮⁦⁧⁨⁩")
 # Sent with every response: no framing (clickjacking), no MIME sniffing, and only this site's own scripts, styles,
-# fonts and media (the page has no inline script or style; word and moment audio play from blob: URLs).
+# fonts and media (the page has no inline script or style; word and moment audio play from blob: URLs). Pages of
+# other sites can neither keep a hold on a window of this one nor load its answers into theirs.
 SECURITY_HEADERS = {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Security-Policy": (
         "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; "
         "form-action 'self'; frame-ancestors 'none'"
@@ -112,6 +133,9 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "DENY",
     "Referrer-Policy": "same-origin",
 }
+# The names a local site answers to. A page on any other name pointed at 127.0.0.1 (DNS rebinding) is another site,
+# even though the browser treats the answers as its own.
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 
 @dataclass(frozen=True)
@@ -131,10 +155,20 @@ STAGES = {
     "summary": Stage("scripts/summarize.py", "summary_md", "Writing the summary & YouTube details"),
 }
 PROGRESS_EVENTS = {"transliterating", "translating", "aligning", "captioning", "summarizing"}
+SITE_SECRETS = ("VAANI_ACCESS_PASSWORD", "VAANI_SECRET_KEY")  # the website's own: no worker needs them
+GEMINI_KEYS = ("GEMINI_API_KEY", "GOOGLE_API_KEY")  # only the steps after transcription use Gemini
 
 
 def stage_output(transcript_json: str, key: str) -> Path:
     return stage_paths(Path(transcript_json))[STAGES[key].output]
+
+
+def worker_env(command: list[str]) -> dict[str, str]:
+    """The environment a worker script runs in: the server's, without the site's secrets, and without the Gemini key
+    unless it is a stage's script (STAGES). A transcription uses no Gemini, and runs the Flex model's own code."""
+    gemini = Path(command[1]).name in {Path(stage.script).name for stage in STAGES.values()}
+    dropped = {*SITE_SECRETS, *(() if gemini else GEMINI_KEYS)}
+    return {name: value for name, value in os.environ.items() if name not in dropped}
 
 
 def run_worker(command: list[str], on_event, on_start=None) -> tuple[int, list[str]]:
@@ -144,6 +178,7 @@ def run_worker(command: list[str], on_event, on_start=None) -> tuple[int, list[s
     with subprocess.Popen(
         command,
         cwd=ROOT,
+        env=worker_env(command),
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -192,6 +227,26 @@ def last_error(logs: list[str], fallback: str) -> str:
     return f"{fallback} ({crash})" if crash else fallback
 
 
+# How a Gemini failure's message begins (transcriber.english.llm.LLMError). The rest can be Google's answer word for
+# word (quota names, the project's number), so a hosted site shows its visitors a plain message instead; the server's
+# log keeps it all (log_failure).
+GEMINI_FAILURE = re.compile(
+    r"(?:HTTP (\d{3}) from |Could not reach |Unreadable response from |Unexpected response from )"
+)
+
+
+def plain_error(message: str) -> str:
+    """`message` as a hosted site's page shows it: a Gemini failure in plain words, anything else as it is."""
+    failure = GEMINI_FAILURE.match(message)
+    if not failure:
+        return message
+    if failure[1] == "429":
+        return "Gemini is busy, or this site's Gemini allowance is used up for now. Try again later."
+    if failure[1] in {"401", "403"}:
+        return "Gemini turned this site's key down. Try again later, or ask the site owner to check it."
+    return "Gemini could not finish this step just now. Try again in a moment."
+
+
 def log_failure(what: str, code: int, logs: list[str]) -> None:
     """Put a failed worker's last output in the server's log (the site's Cloud Run logs), as the page shows one line."""
     print(f"{what} failed (exit code {code}). Its last output:", *(f"  {line}" for line in logs), sep="\n", flush=True)
@@ -209,11 +264,13 @@ def probe_audio(path: Path) -> float | None:
             "stream=index:format=duration",
             "-of",
             "json",
+            *INPUT_OPTIONS,
             str(path),
         ],
         capture_output=True,
         text=True,
         timeout=30,
+        env=ffmpeg_env(),
     )
     if result.returncode:
         raise ValueError("This file could not be decoded. Choose a supported audio or video file.")
@@ -228,11 +285,22 @@ def probe_audio(path: Path) -> float | None:
 
 
 def clean_filename(name: str) -> str:
-    """Preserve Gujarati/English filenames, stripping paths and unsafe characters."""
+    """Preserve Gujarati/English filenames, stripping paths and unsafe characters, within 180 characters and
+    FILENAME_BYTES bytes: a longer name keeps its extension, and its end is cut between letters, never between a
+    letter and its vowel sign."""
     raw_name = unicodedata.normalize("NFC", Path(name.replace("\\", "/")).name)
-    return "".join(
+    cleaned = "".join(
         char if char in " .()-_" or unicodedata.category(char)[0] in "LNM" else "_" for char in raw_name
     ).strip(" .")[:180]
+    if len(cleaned.encode()) <= FILENAME_BYTES:
+        return cleaned
+    suffix = Path(cleaned).suffix if len(Path(cleaned).suffix) <= 10 else ""
+    stem, room = cleaned[: len(cleaned) - len(suffix)], FILENAME_BYTES - len(suffix.encode())
+    cut = len(stem)
+    while cut and (len(stem[:cut].encode()) > room or unicodedata.category(stem[cut : cut + 1] or " ")[0] == "M"):
+        cut -= 1
+    stem = stem[:cut].rstrip(" .")
+    return stem + suffix if stem else ""
 
 
 def clean_title(text: str) -> str:
@@ -280,7 +348,19 @@ def run_id(run_dir: Path) -> str:
     return hashlib.sha256("/".join(Path(run_dir).parts[-3:]).encode()).hexdigest()[:32]
 
 
+def read_run_file(run_dir: Path) -> dict | None:
+    """The run's RUN_FILE: {} for a run from before RUN_FILE, None when it is there but can't be read just now."""
+    try:
+        meta = json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
 def read_meta(run_dir: Path) -> dict:
+    """The run's RUN_FILE for reading only, {} when it can't be read: never write it back (update_meta does that)."""
     try:
         return json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -290,7 +370,7 @@ def read_meta(run_dir: Path) -> dict:
 def started(run_dir: Path) -> str | None:
     """When the run began, with the server's time zone, so the browser can show it in yours."""
     try:
-        return datetime.strptime(Path(run_dir).name, "%Y%m%d-%H%M%S-%f").astimezone().isoformat(timespec="seconds")
+        return datetime.strptime(Path(run_dir).name, RUN_STAMP).astimezone().isoformat(timespec="seconds")
     except ValueError:
         return None
 
@@ -314,6 +394,10 @@ def find_transcript(run_dir: Path, meta: dict) -> Path | None:
 def stopped_at(job: dict) -> str:
     done, total = job.get("processed") or 0, job.get("duration")
     return f"{fmt_time(done)} of {fmt_time(total)}" if total else fmt_time(done)
+
+
+def paused_message(job: dict) -> str:
+    return f"Paused at {stopped_at(job)}. Resume continues from there."
 
 
 def gpu_timeout(duration: float | None) -> int:
@@ -346,11 +430,47 @@ def holds_run(run_dir: Path) -> bool:
     names no recording and has nothing to resume."""
     with os.scandir(run_dir) as entries:
         names = {entry.name for entry in entries}
-    return (
+    return DELETED_FILE not in names and (
         RUN_FILE in names
         or any(name.endswith(".partial.json") for name in names)
         or any(name.endswith(".json") and f"{name[:-5]}.txt" in names for name in names)
     )
+
+
+def mark_deleted(run_dir: Path) -> None:
+    """Mark a run's folder as being removed, before anything in it is: whatever a removal cut short (a restart, a
+    storage error) leaves is then never taken for a run, and the next start finishes the removal."""
+    try:
+        (run_dir / DELETED_FILE).touch()
+    except OSError:
+        pass  # gone already, or the storage is failing: it is removed all the same
+
+
+def marked_deleted(run_dir: Path) -> bool:
+    return (run_dir / DELETED_FILE).exists()
+
+
+def remove_folder(run_dir: Path) -> None:
+    """Remove a run's folder, marked first (mark_deleted) and with the mark removed last."""
+    if not run_dir.is_dir():
+        return
+    mark_deleted(run_dir)
+    try:
+        with os.scandir(run_dir) as entries:
+            found = [(Path(entry.path), entry.is_dir(follow_symlinks=False)) for entry in entries]
+    except OSError:
+        found = []
+    for path, folder in found:
+        if path.name == DELETED_FILE:
+            continue
+        if folder:
+            shutil.rmtree(path, ignore_errors=True)
+            continue
+        try:
+            path.unlink()
+        except OSError:
+            pass  # left to the rmtree below, as before
+    shutil.rmtree(run_dir, ignore_errors=True)
 
 
 def leftover(run_dir: Path, cutoff: float) -> bool:
@@ -365,6 +485,42 @@ def leftover(run_dir: Path, cutoff: float) -> bool:
         return False
 
 
+def private_folder(path: Path) -> Path:
+    """`path` as a folder only this user can open (mode 0700), made if need be: the temporary folder may be shared with
+    the computer's other users, who must not read the recordings waiting there or swap a file for a link to elsewhere.
+    A folder already there is used only if it is a real folder (not a link) of this user's, its mode narrowed to 0700
+    (an older version left it open to reading). Otherwise a new private folder beside it is used. One process uses the
+    folder (`gunicorn --workers 1`, or `python app.py`), so all the pieces of an upload land in the same one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if stat.S_ISDIR(info.st_mode) and (not hasattr(os, "getuid") or info.st_uid == os.getuid()):
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.chmod(path, 0o700)
+        return path
+    print(f"{path} is a link or another user's folder, so uploads wait in a new private folder instead.", flush=True)
+    return Path(tempfile.mkdtemp(prefix=f"{path.name}-", dir=path.parent))
+
+
+def plain_file(path: Path) -> bool:
+    """Whether `path` is a file itself, not a link to one (nor anything else)."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+def host_name(netloc: str) -> str | None:
+    """The host of a "host[:port]", in lower case and an IPv6 address without its brackets; None when malformed."""
+    try:
+        return urlparse(f"//{netloc}").hostname
+    except ValueError:
+        return None
+
+
 def relative(path, base: Path) -> str | None:
     """`path` relative to `base` when it is inside it (so a catalogue survives the storage moving), else as it is."""
     if not path:
@@ -373,6 +529,28 @@ def relative(path, base: Path) -> str | None:
         return str(Path(path).relative_to(base))
     except ValueError:
         return str(path)
+
+
+class SignInLimit:
+    """Wrong passwords the whole site allows per `seconds`: past `failures`, no password is checked until the oldest
+    of them is that old, so the password can't be guessed at speed. For the whole site, as visitors' addresses can't
+    be told apart reliably behind Cloud Run. A browser already signed in stays signed in meanwhile."""
+
+    def __init__(self, failures: int, seconds: float, clock=time.monotonic):
+        self.failures, self.seconds, self.clock = failures, seconds, clock
+        self.times: deque[float] = deque()
+        self.lock = Lock()
+
+    def reached(self) -> bool:
+        with self.lock:
+            now = self.clock()
+            while self.times and now - self.times[0] >= self.seconds:
+                self.times.popleft()
+            return len(self.times) >= self.failures
+
+    def failed(self) -> None:
+        with self.lock:
+            self.times.append(self.clock())
 
 
 class ViewCache:
@@ -531,7 +709,9 @@ def create_app(
     jobs = {}
     lock = Lock()
     meta_lock = Lock()  # RUN_FILE is read, changed and written back from several threads
-    edit_lock = Lock()  # one word fix at a time: each rewrites the transcript files and may save the dictionary
+    # One word fix at a time: each rewrites the transcript files and may save the dictionary. A delete takes it too, so
+    # no fix writes into a talk's folder as it goes (see unless_deleted).
+    edit_lock = Lock()
     align_lock = Lock()  # one line aligned at a time, on the CPU, with one copy of the model
     aligner: dict = {}  # "model": the Aligner (None when it can't load), loaded the first time a word is played
     aligned: dict = {}  # word times of lines aligned here, by transcript and line
@@ -544,7 +724,9 @@ def create_app(
     stopping = {}  # (job id, step) -> why its process is being stopped: "pause", "stop" or "delete"
     deleted = set()  # run folders being removed in the background
     claims = set()  # requests let through to start a transcription on a hosted site, until they end (take_the_place)
-    uploads_dir = Path(tempfile.gettempdir()) / "vaani-uploads"  # local disk, not the mounted bucket
+    uploads_dir: list[Path] = []  # where pieces of uploads wait (upload_folder), made at the first upload
+    uploads_lock = Lock()
+    pieces_lock = Lock()  # the waiting pieces are checked and added to one request at a time
     last_sweep = [0.0]
     sequence = [0]
     recovered = [False]
@@ -604,6 +786,7 @@ def create_app(
     app.extensions["asr_jobs"] = jobs
     app.extensions["asr_settings"] = settings
     app.extensions["asr_reconcile"] = None  # the thread checking the catalogue against the folders after a start
+    sign_in = app.extensions["asr_sign_in"] = SignInLimit(SIGN_IN_FAILURES, SIGN_IN_SECONDS)
 
     def gpu_limit_reached() -> bool:
         """True once this month's GPU job time has reached the limit (only when transcription runs on a GPU job)."""
@@ -661,14 +844,12 @@ def create_app(
     def load_run(run_dir: Path) -> dict | None:
         """A job record rebuilt from a run folder: finished, paused, or cut short by a restart. None when there is no
         run, or its RUN_FILE is there but can't be read just now: read without it, a run would lose its name and
-        which stored recording it uses (after a merge), and a later merge could remove that recording."""
-        try:
-            meta = json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            meta = {}  # a run from before RUN_FILE
-        except (OSError, ValueError):
+        which stored recording it uses (after a merge), and a later merge could remove that recording. None too for
+        a folder being removed (mark_deleted)."""
+        if marked_deleted(Path(run_dir)):
             return None
-        if not isinstance(meta, dict):
+        meta = read_run_file(run_dir)
+        if meta is None:
             return None
         record = {"id": run_id(run_dir), "run_dir": str(run_dir), "started": started(run_dir)}
         try:
@@ -686,9 +867,7 @@ def create_app(
                 if record["duration"]:
                     record["progress"] = min(99, round(record["processed"] / record["duration"] * 100))
                 if meta.get("paused"):
-                    record.update(
-                        status="paused", message=f"Paused at {stopped_at(record)}. Resume continues from there."
-                    )
+                    record.update(status="paused", message=paused_message(record))
                 else:
                     reason = meta.get("failed") or f"Stopped at {stopped_at(record)} when the server restarted."
                     record.update(status="error", message=reason)
@@ -756,13 +935,8 @@ def create_app(
         with meta_lock:
             if str(run_dir) in deleted or not Path(run_dir).is_dir():
                 return False
-            try:
-                meta = json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                meta = {}  # a run from before RUN_FILE
-            except (OSError, ValueError):
-                return False
-            if not isinstance(meta, dict):
+            meta = read_run_file(run_dir)
+            if meta is None:
                 return False
             change(meta)
             write_json(Path(run_dir) / RUN_FILE, meta)
@@ -890,8 +1064,8 @@ def create_app(
             if record:
                 with lock:
                     jobs.setdefault(record["id"], record)
-            elif leftover(run_dir, cutoff):
-                shutil.rmtree(run_dir, ignore_errors=True)
+            elif marked_deleted(run_dir) or leftover(run_dir, cutoff):
+                remove_folder(run_dir)  # a removal cut short is finished
         save_catalogue()
 
     def reconcile(root: Path) -> None:
@@ -912,8 +1086,8 @@ def create_app(
                 continue
             record = load_run(run_dir)
             if record is None:
-                if leftover(run_dir, cutoff):
-                    shutil.rmtree(run_dir, ignore_errors=True)
+                if marked_deleted(run_dir) or leftover(run_dir, cutoff):
+                    remove_folder(run_dir)  # a removal cut short is finished
                 continue
             with lock:
                 added = str(run_dir) not in deleted and jobs.setdefault(job_id, record) is record
@@ -1037,41 +1211,57 @@ def create_app(
         update_meta(run_dir, change)
 
     def sweep():
-        """Delete runs and recordings older than the retention period (hosted sites)."""
+        """Delete the talks older than the retention period as a delete does (delete_job, remove_run): one with work
+        under way waits for a later sweep, no word fix or RUN_FILE write is under way as its folder goes, and its
+        recording goes only once no other talk uses it. Then stored recordings no talk uses, and pieces of uploads,
+        once older than the retention period too."""
         if not settings.retention_hours or time.time() - last_sweep[0] < SWEEP_EVERY_SECONDS:
             return
         last_sweep[0] = time.time()
         cutoff = datetime.now() - timedelta(hours=settings.retention_hours)
-        with lock:
-            busy = {job.get("run_dir") for job in jobs.values() if job.get("status") in ACTIVE}
-            busy |= {job.get("source") for job in jobs.values() if job.get("status") in ACTIVE}
-        removed = []
-        for run_dir in storage.TRANSCRIPTS.glob("*/*/*/"):
+        expired = []
+        for run_dir in run_dirs():
             try:
-                started_at = datetime.strptime(run_dir.name, "%Y%m%d-%H%M%S-%f")
+                if datetime.strptime(run_dir.name, RUN_STAMP) >= cutoff:
+                    continue
             except ValueError:
                 continue
-            if started_at < cutoff and str(run_dir) not in busy:
-                shutil.rmtree(run_dir, ignore_errors=True)
-                with lock:
-                    for job_id in [k for k, job in jobs.items() if job.get("run_dir") == str(run_dir)]:
-                        removed.append(jobs.pop(job_id))
-        for job in removed:
+            with lock:
+                job = jobs.get(run_id(run_dir))
+            expired.append(job or load_run(run_dir) or {"id": run_id(run_dir), "run_dir": str(run_dir)})
+        removing = []
+        with edit_lock, meta_lock, lock:
+            for record in expired:
+                job_id = record["id"]
+                job = jobs.get(job_id, record)
+                steps = [(job_id, step) for step in ("transcribe", *STAGES)]
+                if job.get("status") in ACTIVE or busy(job, *STAGES) or any(s in workers or s in tasks for s in steps):
+                    continue  # work under way: a later sweep removes it
+                jobs.pop(job_id, None)
+                deleted.add(job["run_dir"])
+                removing.append(job)
+        for job in removing:
+            mark_deleted(Path(job["run_dir"]))
             views.forget(job["run_dir"])
             searcher.forget(job["id"])
-        if removed:
+        if removing:
             save_catalogue()
+        for job in removing:
+            remove_run(job, [])
         for folder in [*storage.TRANSCRIPTS.glob("*/*/"), *storage.TRANSCRIPTS.glob("*/")]:
             try:
                 folder.rmdir()  # only succeeds once empty
             except OSError:
                 pass
-        for path in [*storage.RECORDINGS.glob("*"), *uploads_dir.glob("*")]:
+        used = {job.get("source") for job in all_runs()}
+        # Hosted, kept while a run could not be read: it may use one (as remove_run).
+        recordings = storage.RECORDINGS.glob("*") if not settings.hosted or every_run_known() else []
+        for path in [*recordings, *upload_folder().glob("*")]:
             try:
                 old = datetime.fromtimestamp(path.stat().st_mtime) < cutoff
             except OSError:
                 continue
-            if old and path.is_file() and str(path) not in busy and not path.name.startswith("."):
+            if old and path.is_file() and str(path) not in used and not path.name.startswith("."):
                 path.unlink(missing_ok=True)
 
     def started_worker(job_id, step, worker):
@@ -1124,7 +1314,13 @@ def create_app(
                     message=f"Transcribing · {event['chunks']} chunks completed",
                 )
             elif event["stage"] == "complete":
-                change(txt=event["txt"], json=event["json"])
+                # Hosted, these come from the GPU job's progress file in the shared storage: only a transcript in
+                # this run's own folder is taken in (it is read and offered for download from then on).
+                txt, data = (Path(os.path.normpath(event[key])) for key in ("txt", "json"))
+                if (txt.parent, data.parent, txt.suffix, data.suffix) == (run_dir, run_dir, ".txt", ".json"):
+                    change(txt=str(txt), json=str(data))
+                else:
+                    print(f"Run {job_id}: ignored a transcript outside its folder ({txt}, {data}).", flush=True)
             elif event["stage"] == "loading":
                 change(device=event["device"])
 
@@ -1153,7 +1349,7 @@ def create_app(
                 code, logs = 1, [f"Error: Could not start the transcription job ({error})."]
         reason = finished_worker(job_id, "transcribe", token)
         if reason == "delete":
-            shutil.rmtree(run_dir, ignore_errors=True)  # in case it wrote after the folder was removed
+            remove_folder(run_dir)  # in case it wrote after the folder was removed
             return
         if not code and job.get("txt"):
             # The transcript is in, written here or by the GPU job, which has ended (run_remote returned).
@@ -1163,7 +1359,7 @@ def create_app(
             queue_stages(job_id, ("gujlish",))
             change(status="complete", progress=100, message="Transcript ready")
         elif reason == "pause":
-            change(status="paused", message=f"Paused at {stopped_at(job)}. Resume continues from there.")
+            change(status="paused", message=paused_message(job))
             update_meta(run_dir, lambda meta: meta.update(paused=True))
         else:
             log_failure(f"Transcription of run {job_id}", code, logs)
@@ -1222,7 +1418,7 @@ def create_app(
             code, logs = 1, [f"Error: {error}"]
         reason = finished_worker(job_id, key, token)
         if reason == "delete":
-            shutil.rmtree(job["run_dir"], ignore_errors=True)
+            remove_folder(Path(job["run_dir"]))
             return False
         made = took_in(job)  # however it ended, it may have written files
         if key == "summary":
@@ -1236,7 +1432,8 @@ def create_app(
             set_stage(job, key, status="complete", progress=100, message="Ready")
         else:
             log_failure(f"{verb} for run {job_id}", code, logs)
-            set_stage(job, key, status="error", message=last_error(logs, f"{verb} stopped. Start it again to resume."))
+            message = last_error(logs, f"{verb} stopped. Start it again to resume.")
+            set_stage(job, key, status="error", message=plain_error(message) if settings.hosted else message)
         done = job[key]["status"] == "complete"
         finish_pending(job["run_dir"], {key}, progressed=done)
         save_catalogue()
@@ -1306,8 +1503,9 @@ def create_app(
                 path.unlink(missing_ok=True)
 
     def recover():
-        """Once per server start, before any request is answered, load the runs (the catalogue, when trusted) and
-        resume the work a restart cut short. Requests that arrive meanwhile wait, so none sees the runs half loaded."""
+        """Once per server start, before the first request from someone who may use the site is answered (it passed
+        guard_requests), load the runs (the catalogue, when trusted) and resume the work a restart cut short. Requests
+        that arrive meanwhile wait, so none sees the runs half loaded."""
         if recovered[0]:
             return
         with recover_lock:
@@ -1371,6 +1569,19 @@ def create_app(
             return
         transcribe = job["status"] == "error"
         pending = [key for key in meta.get("pending", []) if key in STAGES] if job["status"] == "complete" else []
+        # The rules a step started by hand keeps (start_stage, create_job): Gemini only where it is allowed, and on a
+        # hosted site one transcription running or waiting at a time. A step that may not go on says why, or waits for
+        # you to resume it.
+        off = [key for key in pending if needs_gemini(key, meta.get("engine", "auto"))] if not gemini_ready() else []
+        if off:
+            update_meta(run_dir, lambda meta: meta.update(pending=[k for k in meta.get("pending", []) if k not in off]))
+            with lock:
+                for key in off:
+                    job[key] = {"status": "error", "message": gemini_off()}
+            pending = [key for key in pending if key not in off]
+        if transcribe and settings.hosted:
+            with lock:
+                transcribe = not site_busy()
         if not transcribe and not pending:
             return
         if meta.get("resumes", 0) >= MAX_RESUMES:
@@ -1413,15 +1624,23 @@ def create_app(
 
     @app.before_request
     def guard_requests():
-        recover()
-        # Reject cross-site upload/POST requests from other pages.
-        if request.method in {"POST", "PUT"} and request.headers.get("Origin"):
-            if urlparse(request.headers["Origin"]).netloc != request.host:
+        if not settings.hosted and host_name(request.host) not in LOCAL_HOSTS:
+            abort(400)  # DNS rebinding: see LOCAL_HOSTS
+        # Reject changes asked for by other sites' pages: by the Origin the browser names, or, where it names none,
+        # by where it says the request came from.
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if request.headers.get("Origin"):
+                if urlparse(request.headers["Origin"]).netloc.lower() != request.host.lower():
+                    abort(403)
+            if request.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}:
                 abort(403)
-        if settings.password and not signed_in() and request.endpoint not in {"login", "static", "health"}:
+        if settings.password and not signed_in():
+            if request.endpoint in {"login", "static", "health"}:
+                return None  # these need no talks: a visitor without the password does not start the server's work
             if request.path.startswith("/api/"):
                 return jsonify(error="Sign in again: your session has ended."), 401
             return redirect(url_for("login"))
+        recover()
 
     # A signed-in browser keeps a mark of the password it signed in with, keyed with the secret key (so the cookie
     # reveals nothing about the password). Changing the password signs every browser out.
@@ -1435,6 +1654,9 @@ def create_app(
     def secure_headers(response):
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
+        # Answers about talks are kept by no cache, the browser's included; only short audio says how long it keeps.
+        if request.path.startswith("/api/") and "max-age" not in response.headers.get("Cache-Control", ""):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.get("/health")  # Cloud Run reserves /healthz
@@ -1447,19 +1669,25 @@ def create_app(
             return redirect(url_for("index"))
         error = None
         if request.method == "POST":
+            if sign_in.reached():
+                error = "Too many wrong passwords were tried just now. Try again in a few minutes."
+                return render_template("login.html", error=error), 429
             if hmac.compare_digest(request.form.get("password", "").encode(), settings.password.encode()):
                 session.permanent = True
                 session["authed"] = password_mark
                 return redirect(url_for("index"))
-            time.sleep(1)  # slows down password guessing
+            sign_in.failed()  # guesses are limited by count on the whole site, without holding one of its threads
             error = "That password is not right."
         return render_template("login.html", error=error), 401 if error else 200
 
     @app.post("/logout")
     def logout():
-        """Sign this browser out: the whole session goes, so the site asks for the password again."""
+        """Sign this browser out: the whole session goes, so the site asks for the password again, and so does what
+        the page kept in the browser (the talk open, the activity log, the last search; app.js clears it too)."""
         session.clear()
-        return redirect(url_for("login"))
+        response = redirect(url_for("login"))
+        response.headers["Clear-Site-Data"] = '"storage"'
+        return response
 
     @app.get("/")
     def index():
@@ -1485,8 +1713,8 @@ def create_app(
     def take_the_place() -> bool:
         """On a hosted site one recording is transcribed or waits to be at a time, whichever browser started it: False
         while one is. A request let through holds the site's place until it ends (free_place), by when it has queued
-        its run or given up, so two requests at once are never both let through. Work a restart picks up again is
-        not asked here."""
+        its run or given up, so two requests at once are never both let through. Work a restart picks up again asks
+        site_busy itself (resume_run)."""
         if not settings.hosted:
             return True
         with lock:
@@ -1503,29 +1731,54 @@ def create_app(
             with lock:
                 claims.discard(claim)
 
+    def upload_folder() -> Path:
+        with uploads_lock:
+            if not uploads_dir:
+                uploads_dir.append(private_folder(Path(tempfile.gettempdir()) / UPLOADS_FOLDER))
+            return uploads_dir[0]
+
     def upload_path(upload_id: str) -> Path:
         if not HEX_ID.fullmatch(upload_id):
             abort(404)
-        return uploads_dir / f"{browser_tag()}-{upload_id}.part"
+        return upload_folder() / f"{browser_tag()}-{upload_id}.part"
 
     @app.post("/api/uploads")
     def start_upload():
         if settings.hosted:  # said before the file is sent, not after
             with lock:
-                busy = site_busy()
-            if busy:
+                full = site_busy()
+            if full:
                 return jsonify(error=BUSY_MESSAGE), 429
-        uploads_dir.mkdir(parents=True, exist_ok=True)
         drop_stale_uploads()
         upload_id = uuid4().hex
-        upload_path(upload_id).write_bytes(b"")
+        mine = f"{browser_tag()}-"
+        with pieces_lock:
+            waiting = sorted(waiting_pieces(), key=lambda piece: piece[1])  # oldest first
+            own = [path for path, _, _ in waiting if path.name.startswith(mine)]
+            for path in own[: max(0, len(own) - OPEN_UPLOADS_PER_BROWSER + 1)]:
+                path.unlink(missing_ok=True)
+                waiting = [piece for piece in waiting if piece[0] != path]
+            if len(waiting) >= OPEN_UPLOADS:
+                return jsonify(error=UPLOADS_FULL), 429
+            os.close(os.open(upload_path(upload_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_LINKS, 0o600))
         return jsonify(id=upload_id), 201
+
+    def waiting_pieces() -> list[tuple[Path, float, int]]:
+        """The pieces of uploads waiting: each file, when it was last added to, and its size."""
+        found = []
+        for path in upload_folder().glob("*.part"):
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue  # finished or removed meanwhile
+            found.append((path, info.st_mtime, info.st_size))
+        return found
 
     def drop_stale_uploads() -> None:
         """Remove pieces of uploads that stopped coming in an hour ago. On Cloud Run this folder is in memory, and the
         retention sweep, which also clears it, is off when recordings are kept."""
         cutoff = time.time() - LEFTOVER_SECONDS
-        for path in uploads_dir.glob("*.part"):
+        for path in upload_folder().glob("*.part"):
             try:
                 if path.stat().st_mtime < cutoff:
                     path.unlink(missing_ok=True)
@@ -1536,18 +1789,31 @@ def create_app(
     def upload_chunk(upload_id):
         """Append one piece. `offset` must equal the bytes received so far, so a resent piece is never doubled."""
         path = upload_path(upload_id)
-        if not path.exists():
-            abort(404)
-        size = path.stat().st_size
-        offset = request.args.get("offset", type=int)
-        if offset != size:
-            return jsonify(error="Upload out of order.", received=size), 409
-        data = request.get_data(cache=False)
-        if len(data) > UPLOAD_CHUNK_BYTES or size + len(data) > settings.max_upload_mb * 1024**2:
+        limit = settings.max_upload_mb * 1024**2
+        too_large = jsonify(error=f"This file exceeds the {round(settings.max_upload_mb)} MB upload limit."), 413
+        if (request.content_length or 0) > UPLOAD_CHUNK_BYTES:  # said before it is read
             path.unlink(missing_ok=True)
-            return jsonify(error=f"This file exceeds the {round(settings.max_upload_mb)} MB upload limit."), 413
-        with path.open("ab") as handle:
-            handle.write(data)
+            return too_large
+        data = request.get_data(cache=False)  # read before the lock: a slow sender holds up no one else
+        with pieces_lock:  # so two copies of a piece sent at once are both checked against the same offset
+            try:
+                handle = os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | NO_LINKS), "ab")
+            except OSError:  # not there, or a link
+                abort(404)
+            with handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    abort(404)
+                size = os.fstat(handle.fileno()).st_size
+                offset = request.args.get("offset", type=int)
+                if offset != size:
+                    return jsonify(error="Upload out of order.", received=size), 409
+                if len(data) > UPLOAD_CHUNK_BYTES or size + len(data) > limit:
+                    path.unlink(missing_ok=True)
+                    return too_large
+                if sum(piece[2] for piece in waiting_pieces()) + len(data) > UPLOADS_BUDGET * limit:
+                    path.unlink(missing_ok=True)  # sent again later, from the start
+                    return jsonify(error=UPLOADS_FULL), 413
+                handle.write(data)
         return jsonify(received=size + len(data))
 
     def store_upload(upload, partial, filename) -> tuple[Path, bool, str]:
@@ -1622,7 +1888,7 @@ def create_app(
         if not take_the_place():
             return refuse(BUSY_MESSAGE, 429)
         partial = upload_path(upload_id) if upload_id and not upload else None
-        if partial is not None and not partial.exists():
+        if partial is not None and not plain_file(partial):
             return jsonify(error="The upload did not finish. Please try again."), 400
         storage.RECORDINGS.mkdir(parents=True, exist_ok=True)
         if upload or partial is not None:
@@ -1713,6 +1979,15 @@ def create_app(
         # Hosted sites use Gemini only when the owner allows it, because it runs on the owner's key.
         return gemini_available() and (not settings.hosted or settings.allow_gemini)
 
+    def needs_gemini(key: str, engine: str = "auto") -> bool:
+        return key != "gujlish" or engine == "gemini"
+
+    def gemini_off() -> str:
+        """Why a step that needs Gemini cannot run here."""
+        if settings.hosted:
+            return "Translation and summaries are not enabled on this site."
+        return "Set GEMINI_API_KEY in the terminal before starting the app (see the README)."
+
     @app.get("/api/capabilities")
     def capabilities():
         # Whether translation/summaries can run. The key itself stays in the server's environment.
@@ -1729,10 +2004,8 @@ def create_app(
     def start_stage(job_id, *keys, engine="auto"):
         with lock:
             find_job(job_id)
-        if (set(keys) - {"gujlish"} or engine == "gemini") and not gemini_ready():
-            if settings.hosted:
-                return jsonify(error="Translation and summaries are not enabled on this site."), 400
-            return jsonify(error="Set GEMINI_API_KEY in the terminal before starting the app (see the README)."), 400
+        if any(needs_gemini(key, engine) for key in keys) and not gemini_ready():
+            return jsonify(error=gemini_off()), 400
         with lock:
             job = find_job(job_id)
             if job.get("status") != "complete" or not job.get("json"):
@@ -1805,7 +2078,7 @@ def create_app(
                 return jsonify(error="Only a recording being transcribed can be paused."), 409
             if job["status"] == "queued":
                 tasks.pop((job_id, "transcribe"), None)
-                job.update(status="paused", message=f"Paused at {stopped_at(job)}. Resume continues from there.")
+                job.update(status="paused", message=paused_message(job))
             else:
                 stopping[(job_id, "transcribe")] = "pause"
                 job["message"] = "Pausing…"
@@ -1843,7 +2116,7 @@ def create_app(
             except subprocess.TimeoutExpired:
                 pass
         run_dir = Path(job["run_dir"])
-        shutil.rmtree(run_dir, ignore_errors=True)
+        remove_folder(run_dir)
         for folder in (run_dir.parent, run_dir.parent.parent):
             try:
                 folder.rmdir()  # only succeeds once empty
@@ -1859,9 +2132,9 @@ def create_app(
     def delete_job(job_id):
         """Cancel or delete a run: stop whatever it is doing, then remove its files in the background."""
         running = []
-        # meta_lock too, so no RUN_FILE write (a rename, say) is under way as the folder goes: one that ended after the
-        # removal began could leave the file behind, and a restart would find the talk again.
-        with meta_lock, lock:
+        # meta_lock and edit_lock too, so no RUN_FILE write (a rename, say) or word fix is under way as the folder goes:
+        # a file written after the removal began could be left behind, and a restart would find the talk again.
+        with edit_lock, meta_lock, lock:
             job = find_job(job_id)
             del jobs[job_id]
             deleted.add(job["run_dir"])
@@ -1872,6 +2145,7 @@ def create_app(
                     stopping[(job_id, step)] = "delete"
                 if (job_id, step) in workers:
                     running.append(workers[(job_id, step)])
+        mark_deleted(Path(job["run_dir"]))  # before the catalogue drops it: a restart now cannot bring it back
         for worker in running:
             stop_worker(worker)
         views.forget(job["run_dir"])
@@ -1925,11 +2199,17 @@ def create_app(
             return jsonify(error="Choose the words to replace."), 400
         if not correct:
             return jsonify(error="Type the correct word."), 400
+        if max(len(correct), len(correct_gujlish)) > EDIT_LIMIT:
+            return jsonify(error=f"Keep a fix to {EDIT_LIMIT} characters."), 400
+        if body.get("remember", True) and max(len(heard), len(correct), len(correct_gujlish)) > RULE_LIMIT:
+            message = f"Fixes of up to {RULE_LIMIT} characters are remembered. Untick Remember to fix a longer passage."
+            return jsonify(error=message), 400
         if job.get("status") != "complete" or not job.get("json"):
             return jsonify(error="Finish the transcript first."), 409
         if busy(job, "gujlish"):
             return jsonify(error="Gujlish is still being written. Try again in a moment."), 409
         with edit_lock:
+            unless_deleted(job)
             transcript_json = Path(job["json"])
             data = json.loads(transcript_json.read_text(encoding="utf-8"))
             segments = data["segments"]
@@ -1965,6 +2245,12 @@ def create_app(
         if clip:
             Thread(target=save_clip, args=clip, daemon=True).start()
         return jsonify(replaced=len(places), remembered=bool(body.get("remember", True)))
+
+    def unless_deleted(job: dict) -> None:
+        """404 when the talk was deleted after the request found it. The caller holds edit_lock, which a delete takes
+        as it begins, so a fix that gets past this one writes before the folder goes."""
+        if job["run_dir"] in deleted:
+            abort(404)
 
     def evidence(data: dict, transcript_json: Path, segment: dict, context: str, start: int) -> dict:
         """Where a fix (or a rejected suggestion) happened: the recording, the sentence as heard and roughly when the
@@ -2002,6 +2288,7 @@ def create_app(
             return jsonify(error="Finish the transcript first."), 409
         clip = None
         with edit_lock:
+            unless_deleted(job)
             transcript_json = Path(job["json"])
             data = json.loads(transcript_json.read_text(encoding="utf-8"))
             segments = data["segments"]

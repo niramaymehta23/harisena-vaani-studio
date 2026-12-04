@@ -1,8 +1,10 @@
-"""Shared pieces for the YouTube stage, which reads the English translation.
+"""Shared pieces for the stages that read the English translation: the summary and the YouTube text.
 
-The model is shown the translation as numbered lines, one per recognized chunk, with each chunk's real start and end
-time. It answers with line numbers, never with times, so every time in the output is computed from the recording's
-own timings instead of trusting the model's arithmetic.
+Both stages ask the model for JSON (call_json) and read its answer leniently (text_of, list_of). The YouTube stage
+also shows the translation as numbered lines, one per recognized chunk, with each chunk's real start and end time
+(load_translation, numbered_lines, line_index). It answers with line numbers, never with times, so every time in its
+output is computed from the recording's own timings instead of trusting the model's arithmetic. The summary marks
+times instead and snaps the ones the model gives to real segment starts (summarize.finalize).
 """
 
 from __future__ import annotations
@@ -66,12 +68,13 @@ def read_text_file(path: Path | None, default_name: str) -> tuple[str, Path | No
     return path.read_text(encoding="utf-8").strip(), path
 
 
-def call_json(llm, system: str, user: str, max_tokens: int) -> dict:
-    """One JSON reply from the model, asking again once if it was not valid JSON."""
+def call_json(llm, system: str, user: str, max_tokens: int, temperature: float = 0.4) -> dict:
+    """One JSON reply from the model, asking again once if it was not valid JSON (with twice the room if it was cut
+    off)."""
     last_error: LLMError | None = None
     for attempt in range(2):
         prompt = user if not attempt else user + "\n\nReturn ONLY one valid JSON object, with no other text."
-        completion = llm.complete(system, prompt, max_tokens=max_tokens, temperature=0.4)
+        completion = llm.complete(system, prompt, max_tokens=max_tokens, temperature=temperature)
         try:
             return parse_json_object(completion.text)
         except LLMError as error:

@@ -20,7 +20,6 @@ from transcriber.files.textutil import fmt_time, write_json
 PROMPT_VERSION = "youtube-v1"
 MAX_INPUT_CHARS = 400_000  # about six hours of speech; well inside Gemini's context
 TITLE_LIMIT = 100  # YouTube's hard limit
-TITLE_TARGET = 70  # what shows in full in search results and on phones
 DESCRIPTION_LIMIT = 5000
 TAGS_LIMIT = 500
 MIN_CHAPTERS = 3
