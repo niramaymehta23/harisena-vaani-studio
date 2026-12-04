@@ -22,11 +22,10 @@ dist/
 *.pem
 *.key
 .DS_Store
-# Everything private lives in data/: recordings, transcripts, youtube_footer.txt and the correction dictionary.
-# Only the folder and the Harisena channel profile are shared. The root entries catch files left in the old places.
+# Everything private lives in data/: recordings, transcripts, the channel profile, youtube_footer.txt and the
+# correction dictionary. Only the folder is shared. The root entries catch files left in the old places.
 data/*
 !data/.gitkeep
-!data/channel.md
 /recordings/
 /transcripts/
 /plots/
@@ -34,6 +33,8 @@ data/*
 /youtube_footer.txt
 /dictionary.json
 /dictionary-clips/
+# Your own Cloud project and settings for the deploy scripts.
+deploy/config.local.sh
 # Model weights and local exports should never be committed accidentally.
 *.safetensors
 *.pt
