@@ -44,6 +44,26 @@ class TestHostNames(HostedBase):
         self.assertEqual(client.post("/api/uploads", base_url=site, headers=other).status_code, 403)
 
 
+class TestOtherSites(HostedBase):
+    def test_changes_from_another_site_are_refused_even_without_an_origin(self):
+        client = self.app().test_client()
+        for fetched_from, status in (("cross-site", 403), ("same-site", 403), ("same-origin", 201), ("none", 201)):
+            with self.subTest(fetched_from):
+                answer = client.post("/api/uploads", headers={"Sec-Fetch-Site": fetched_from})
+                self.assertEqual(answer.status_code, status)
+        self.assertEqual(client.get("/api/history", headers={"Sec-Fetch-Site": "cross-site"}).status_code, 200)
+
+    def test_answers_are_not_stored_or_shared_with_other_sites(self):
+        client = self.app().test_client()
+        for path in ("/", "/api/history", "/api/capabilities", "/health"):
+            with self.subTest(path):
+                headers = client.get(path).headers
+                self.assertEqual(headers["Cross-Origin-Opener-Policy"], "same-origin")
+                self.assertEqual(headers["Cross-Origin-Resource-Policy"], "same-origin")
+                if path.startswith("/api/"):
+                    self.assertEqual(headers["Cache-Control"], "no-store")
+
+
 class TestUploadFolder(HostedBase):
     """Recordings sent in pieces wait in the temporary folder, which other users of the computer share (/tmp)."""
 
