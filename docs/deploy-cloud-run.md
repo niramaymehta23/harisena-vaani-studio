@@ -66,7 +66,7 @@ Main Cloud Run settings, all in `deploy/deploy.sh` and `deploy/config.sh`:
 
 ## Package versions
 
-The image installs `requirements.lock`, which pins every Python package to an exact version, so a rebuild installs what was tested and never a newer release. The checks on GitHub install `requirements-test.lock`, pinned to the same versions.
+The image installs `requirements.lock`, which pins every Python package to an exact version and lists the hashes of its files, so a rebuild installs what was tested: never a newer release, nor a file swapped in later. The checks on GitHub install `requirements-test.lock`, pinned to the same versions.
 
 - **After changing `requirements.txt`:** run `deploy/lock.sh` (it needs [uv](https://docs.astral.sh/uv/)). Packages already pinned keep their versions. A test fails if a package is missing from the lock.
 - **To upgrade on purpose:** run `deploy/lock.sh --upgrade` (or `--upgrade-package torch`), run the checks, then deploy. New pins rebuild the image's later layers, so that deploy downloads the models again and takes longer.
