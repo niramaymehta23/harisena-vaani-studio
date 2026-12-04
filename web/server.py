@@ -22,7 +22,7 @@ import sys
 import tempfile
 import time
 import unicodedata
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -96,6 +96,8 @@ CATALOGUE_VERSION = 2
 CATALOGUE_FIELDS = ("name", "model", "mode", "status", "progress", "message", "duration", "processed", "size")
 CATALOGUE_FIELDS += ("sha256", "started")
 TITLE_LIMIT = 120  # characters in a talk's name
+SIGN_IN_FAILURES = 20  # wrong passwords on the whole site (SignInLimit) per this many seconds
+SIGN_IN_SECONDS = 15 * 60
 # Characters of finished talks' files kept in memory; parsed, they take about twice that in bytes (Nov 2026 talks).
 VIEW_CACHE_CHARS = 64 * 1024**2
 SEARCH_LIMIT = 500  # characters in a search or a question
@@ -457,6 +459,28 @@ def relative(path, base: Path) -> str | None:
         return str(path)
 
 
+class SignInLimit:
+    """Wrong passwords the whole site allows per `seconds`: past `failures`, no password is checked until the oldest
+    of them is that old, so the password can't be guessed at speed. For the whole site, as visitors' addresses can't
+    be told apart reliably behind Cloud Run. A browser already signed in stays signed in meanwhile."""
+
+    def __init__(self, failures: int, seconds: float, clock=time.monotonic):
+        self.failures, self.seconds, self.clock = failures, seconds, clock
+        self.times: deque[float] = deque()
+        self.lock = Lock()
+
+    def reached(self) -> bool:
+        with self.lock:
+            now = self.clock()
+            while self.times and now - self.times[0] >= self.seconds:
+                self.times.popleft()
+            return len(self.times) >= self.failures
+
+    def failed(self) -> None:
+        with self.lock:
+            self.times.append(self.clock())
+
+
 class ViewCache:
     """Finished talks' files (talk_files), least recently used dropped first once they pass `budget` characters.
 
@@ -690,6 +714,7 @@ def create_app(
     app.extensions["asr_jobs"] = jobs
     app.extensions["asr_settings"] = settings
     app.extensions["asr_reconcile"] = None  # the thread checking the catalogue against the folders after a start
+    sign_in = app.extensions["asr_sign_in"] = SignInLimit(SIGN_IN_FAILURES, SIGN_IN_SECONDS)
 
     def gpu_limit_reached() -> bool:
         """True once this month's GPU job time has reached the limit (only when transcription runs on a GPU job)."""
@@ -1543,19 +1568,26 @@ def create_app(
             return redirect(url_for("index"))
         error = None
         if request.method == "POST":
+            if sign_in.reached():
+                error = "Too many wrong passwords were tried just now. Try again in a few minutes."
+                return render_template("login.html", error=error), 429
             if hmac.compare_digest(request.form.get("password", "").encode(), settings.password.encode()):
                 session.permanent = True
                 session["authed"] = password_mark
                 return redirect(url_for("index"))
+            sign_in.failed()
             time.sleep(1)  # slows down password guessing
             error = "That password is not right."
         return render_template("login.html", error=error), 401 if error else 200
 
     @app.post("/logout")
     def logout():
-        """Sign this browser out: the whole session goes, so the site asks for the password again."""
+        """Sign this browser out: the whole session goes, so the site asks for the password again, and so does what
+        the page kept in the browser (the talk open, the activity log, the last search; app.js clears it too)."""
         session.clear()
-        return redirect(url_for("login"))
+        response = redirect(url_for("login"))
+        response.headers["Clear-Site-Data"] = '"storage"'
+        return response
 
     @app.get("/")
     def index():
