@@ -49,6 +49,25 @@ class TestHostNames(HostedBase):
         self.assertEqual(client.post("/api/uploads", base_url=site, headers=other).status_code, 403)
 
 
+class TestLongNames(HostedBase):
+    def test_a_long_gujarati_name_is_cut_to_what_file_systems_allow(self):
+        """Gujarati takes three bytes a letter, and file systems allow 255 bytes a name, which every file the talk's
+        steps write adds to (".gujlish.en.captions.partial.jsonl" and the like)."""
+        client = self.app().test_client()
+        started = self.start_job(client, name="કિ" * 80 + ".wav")  # 160 letters, 484 bytes
+        self.assertEqual(started.status_code, 202, started.json)
+        name = client.get(f"/api/jobs/{started.json['id']}").json["name"]
+        self.assertLessEqual(len(name.encode()), server.FILENAME_BYTES)
+        self.assertTrue(name.endswith("કિ.wav"), name)  # its extension kept, and no letter cut from its mark
+        longest = f".{Path(name).stem}-99.gujlish.en.captions.partial.jsonl"
+        self.assertLessEqual(len(longest.encode()), 255)
+
+    def test_names_that_fit_are_kept(self):
+        for name in ("Satsang 4 April.mp3", "x" * 176 + ".wav", "આજે વાત.m4a"):
+            with self.subTest(name):
+                self.assertEqual(server.clean_filename(name), name)
+
+
 class TestOtherSites(HostedBase):
     def test_changes_from_another_site_are_refused_even_without_an_origin(self):
         client = self.app().test_client()
