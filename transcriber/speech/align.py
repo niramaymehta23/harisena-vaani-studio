@@ -21,6 +21,7 @@ import numpy as np
 from transcriber.files.storage import stage_paths
 from transcriber.files.textutil import write_json
 from transcriber.speech.backends import GUJLISH_REPO, GUJLISH_REVISION
+from transcriber.speech.media import INPUT_OPTIONS, ffmpeg_env
 
 SAMPLE_RATE = 16_000
 NEG = -1e30
@@ -155,9 +156,9 @@ def read_audio(source: Path, start: float, end: float) -> np.ndarray:
     """Mono 16 kHz float samples of source[start:end], decoded by FFmpeg."""
     command = [
         "ffmpeg", "-nostdin", "-v", "error", "-ss", f"{max(0.0, start):.3f}", "-t", f"{max(0.0, end - start):.3f}",
-        "-i", str(source), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
+        *INPUT_OPTIONS, "-i", str(source), "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), "-f", "s16le", "-",
     ]  # fmt: skip
-    result = subprocess.run(command, capture_output=True, timeout=600)
+    result = subprocess.run(command, capture_output=True, timeout=600, env=ffmpeg_env())
     if result.returncode:
         raise RuntimeError(f"FFmpeg could not read {source}: {result.stderr.decode('utf-8', 'replace').strip()}")
     return np.frombuffer(result.stdout, dtype="<i2").astype(np.float32) / 32768.0
