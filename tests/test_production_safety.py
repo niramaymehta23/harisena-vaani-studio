@@ -80,6 +80,14 @@ class TestPassingStorageErrors(StorageBase):
         self.assertTrue(recording.exists())  # nor its recording for an unused one
         self.assertNotIn(run_id(run_dir), app.extensions["asr_jobs"])  # it comes back when it can be read
 
+    def test_a_state_file_that_is_not_an_object_is_never_written_over(self):
+        self.recording("talk.m4a", b"audio")
+        run_dir = self.add_run("talk.m4a", "20261101-100000-000001")
+        (run_dir / RUN_FILE).write_text("[]", encoding="utf-8")
+        app = self.start()
+        self.assertNotIn(run_id(run_dir), app.extensions["asr_jobs"])
+        self.assertEqual((run_dir / RUN_FILE).read_text(encoding="utf-8"), "[]")
+
     def test_nothing_is_merged_while_a_folder_cannot_be_listed(self):
         kept = self.recording("talk.m4a", b"same audio")
         copy = self.recording("talk-2.m4a", b"same audio")

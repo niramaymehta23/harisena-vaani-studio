@@ -266,6 +266,8 @@ def run_summary(
             f"No translation found at {paths['translation_json'].name}. Translate first (python scripts/translate.py RUN/), "
             "using the same --label if you gave one."
         )
+    # Not publish_common.load_translation: that strips the text, which would change the cache key below (and so
+    # throw away finished parts of an interrupted summary) and the text quotes are checked against.
     translation = json.loads(paths["translation_json"].read_text(encoding="utf-8"))
     segments = [
         {"start": float(s["start"]), "end": float(s["end"]), "text": s["text"]}

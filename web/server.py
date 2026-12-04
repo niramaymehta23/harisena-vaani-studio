@@ -360,6 +360,7 @@ def read_run_file(run_dir: Path) -> dict | None:
 
 
 def read_meta(run_dir: Path) -> dict:
+    """The run's RUN_FILE for reading only, {} when it can't be read: never write it back (update_meta does that)."""
     try:
         return json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
