@@ -10,7 +10,7 @@ from pathlib import Path
 from transcriber.english.enrich import STAGE_ERRORS, add_llm_arguments, run_stages
 from transcriber.files.storage import TRANSCRIPTS, new_run, run_label, run_paths
 from transcriber.files.subtitles import write_srt
-from transcriber.files.textutil import write_json
+from transcriber.files.textutil import print_event, write_json
 from transcriber.speech.audio_stream import (
     CHUNK_SECONDS,
     GUJLISH_CHUNK_SECONDS,
@@ -289,7 +289,7 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
     try:
-        progress = (lambda event: print("ASR_EVENT " + json.dumps(event), flush=True)) if args.progress_json else None
+        progress = print_event if args.progress_json else None
         outputs = list(run(args, progress=progress))
         if args.gujlish:
             overrides = load_dictionary(args.dictionary.expanduser())["gujlish"] if args.dictionary else {}

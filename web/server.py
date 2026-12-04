@@ -39,9 +39,9 @@ from transcriber.english.captions import captions_current, captions_srt
 from transcriber.english.llm import LLMError, gemini_available
 from transcriber.english.summarize import UNTITLED
 from transcriber.english.youtube import shorten
-from transcriber.files.storage import ROOT, new_run, run_paths, stage_paths
+from transcriber.files.storage import ROOT, RUN_FILE, RUN_STAMP, new_run, run_paths, stage_paths
 from transcriber.files.subtitles import to_srt
-from transcriber.files.textutil import fmt_time, write_json
+from transcriber.files.textutil import EVENT_PREFIX, fmt_time, write_json
 from transcriber.speech import align
 from transcriber.speech.dictionary import (
     clip_audio,
@@ -83,14 +83,12 @@ UPLOADS_BUDGET = 2  # and all of them together at most this many times the uploa
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"queued", "loading", "transcribing"}
 SWEEP_EVERY_SECONDS = 600
-RUN_FILE = ".run.json"  # the recording, its settings, and the steps still to finish
 DELETED_FILE = ".deleted"  # in a run folder being removed, which no start then takes for a run (remove_folder)
 MAX_RESUMES = 3  # restarts in a row after which cut-short work waits for you instead of resuming itself
 STOP_GRACE_SECONDS = 10  # a stopped worker is killed if it is still running after this
 WORD_PAD = 0.4  # seconds of audio played around words whose times are known (a little of the next word helps)
 ROUGH_PAD = 1.0  # and around words whose times are estimated
 LEFTOVER_SECONDS = 3600  # unused recordings and empty run folders younger than this may belong to an upload under way
-EVENT_PREFIX = "ASR_EVENT "
 CATALOGUE_FILE = ".catalogue.json"  # every run, in the transcripts folder (create_app's catalogue)
 # A catalogue file of any other version is rebuilt from the run folders. Version 2 added the talks' names.
 CATALOGUE_VERSION = 2
@@ -350,6 +348,17 @@ def run_id(run_dir: Path) -> str:
     return hashlib.sha256("/".join(Path(run_dir).parts[-3:]).encode()).hexdigest()[:32]
 
 
+def read_run_file(run_dir: Path) -> dict | None:
+    """The run's RUN_FILE: {} for a run from before RUN_FILE, None when it is there but can't be read just now."""
+    try:
+        meta = json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        return None
+    return meta if isinstance(meta, dict) else None
+
+
 def read_meta(run_dir: Path) -> dict:
     try:
         return json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
@@ -360,7 +369,7 @@ def read_meta(run_dir: Path) -> dict:
 def started(run_dir: Path) -> str | None:
     """When the run began, with the server's time zone, so the browser can show it in yours."""
     try:
-        return datetime.strptime(Path(run_dir).name, "%Y%m%d-%H%M%S-%f").astimezone().isoformat(timespec="seconds")
+        return datetime.strptime(Path(run_dir).name, RUN_STAMP).astimezone().isoformat(timespec="seconds")
     except ValueError:
         return None
 
@@ -384,6 +393,10 @@ def find_transcript(run_dir: Path, meta: dict) -> Path | None:
 def stopped_at(job: dict) -> str:
     done, total = job.get("processed") or 0, job.get("duration")
     return f"{fmt_time(done)} of {fmt_time(total)}" if total else fmt_time(done)
+
+
+def paused_message(job: dict) -> str:
+    return f"Paused at {stopped_at(job)}. Resume continues from there."
 
 
 def gpu_timeout(duration: float | None) -> int:
@@ -834,13 +847,8 @@ def create_app(
         a folder being removed (mark_deleted)."""
         if marked_deleted(Path(run_dir)):
             return None
-        try:
-            meta = json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            meta = {}  # a run from before RUN_FILE
-        except (OSError, ValueError):
-            return None
-        if not isinstance(meta, dict):
+        meta = read_run_file(run_dir)
+        if meta is None:
             return None
         record = {"id": run_id(run_dir), "run_dir": str(run_dir), "started": started(run_dir)}
         try:
@@ -858,9 +866,7 @@ def create_app(
                 if record["duration"]:
                     record["progress"] = min(99, round(record["processed"] / record["duration"] * 100))
                 if meta.get("paused"):
-                    record.update(
-                        status="paused", message=f"Paused at {stopped_at(record)}. Resume continues from there."
-                    )
+                    record.update(status="paused", message=paused_message(record))
                 else:
                     reason = meta.get("failed") or f"Stopped at {stopped_at(record)} when the server restarted."
                     record.update(status="error", message=reason)
@@ -928,13 +934,8 @@ def create_app(
         with meta_lock:
             if str(run_dir) in deleted or not Path(run_dir).is_dir():
                 return False
-            try:
-                meta = json.loads((Path(run_dir) / RUN_FILE).read_text(encoding="utf-8"))
-            except FileNotFoundError:
-                meta = {}  # a run from before RUN_FILE
-            except (OSError, ValueError):
-                return False
-            if not isinstance(meta, dict):
+            meta = read_run_file(run_dir)
+            if meta is None:
                 return False
             change(meta)
             write_json(Path(run_dir) / RUN_FILE, meta)
@@ -1220,7 +1221,7 @@ def create_app(
         expired = []
         for run_dir in run_dirs():
             try:
-                if datetime.strptime(run_dir.name, "%Y%m%d-%H%M%S-%f") >= cutoff:
+                if datetime.strptime(run_dir.name, RUN_STAMP) >= cutoff:
                     continue
             except ValueError:
                 continue
@@ -1357,7 +1358,7 @@ def create_app(
             queue_stages(job_id, ("gujlish",))
             change(status="complete", progress=100, message="Transcript ready")
         elif reason == "pause":
-            change(status="paused", message=f"Paused at {stopped_at(job)}. Resume continues from there.")
+            change(status="paused", message=paused_message(job))
             update_meta(run_dir, lambda meta: meta.update(paused=True))
         else:
             log_failure(f"Transcription of run {job_id}", code, logs)
@@ -1744,8 +1745,8 @@ def create_app(
     def start_upload():
         if settings.hosted:  # said before the file is sent, not after
             with lock:
-                busy = site_busy()
-            if busy:
+                full = site_busy()
+            if full:
                 return jsonify(error=BUSY_MESSAGE), 429
         drop_stale_uploads()
         upload_id = uuid4().hex
@@ -2076,7 +2077,7 @@ def create_app(
                 return jsonify(error="Only a recording being transcribed can be paused."), 409
             if job["status"] == "queued":
                 tasks.pop((job_id, "transcribe"), None)
-                job.update(status="paused", message=f"Paused at {stopped_at(job)}. Resume continues from there.")
+                job.update(status="paused", message=paused_message(job))
             else:
                 stopping[(job_id, "transcribe")] = "pause"
                 job["message"] = "Pausing…"

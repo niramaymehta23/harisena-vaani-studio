@@ -17,11 +17,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from transcriber.files.textutil import write_json  # noqa: E402
+from transcriber.files.textutil import EVENT_PREFIX, write_json  # noqa: E402
 from web import usage  # noqa: E402
 from web.settings import MODELS  # noqa: E402
 
-EVENT_PREFIX = "ASR_EVENT "
 KEEP_EVENTS = 50  # the progress file holds the latest events; the website reads it every couple of seconds
 KEEP_LOGS = 12
 WRITE_EVERY_SECONDS = 2.0
