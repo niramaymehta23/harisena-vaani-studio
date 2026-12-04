@@ -1,8 +1,10 @@
 """Shared pieces for the stages that read the English translation: the summary and the YouTube text.
 
-The model is shown the translation as numbered lines, one per recognized chunk, with each chunk's real start and end
-time. It answers with line numbers, never with times, so every time in the output is computed from the recording's
-own timings instead of trusting the model's arithmetic.
+Both stages ask the model for JSON (call_json) and read its answer leniently (text_of, list_of). The YouTube stage
+also shows the translation as numbered lines, one per recognized chunk, with each chunk's real start and end time
+(load_translation, numbered_lines, line_index). It answers with line numbers, never with times, so every time in its
+output is computed from the recording's own timings instead of trusting the model's arithmetic. The summary marks
+times instead and snaps the ones the model gives to real segment starts (summarize.finalize).
 """
 
 from __future__ import annotations
