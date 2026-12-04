@@ -100,7 +100,7 @@ CHANNEL_NOTE = """
 
 The channel profile below is how this channel spells names, honorifics and terms. Use it only for spelling. \
 Translate what the speaker says: keep each name or title in the form they say it ("Swamiji" stays "Swamiji", \
-"Guruhari" stays "Guruhari"), and never expand it into a fuller name, add one, or change who is meant.
+"Bapu" stays "Bapu"), and never expand it into a fuller name, add one, or change who is meant.
 
 <channel_profile>
 {profile}

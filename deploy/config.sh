@@ -1,5 +1,8 @@
-# Settings shared by setup.sh, deploy.sh and guardrails.sh. Edit these, then run the scripts from the repository root.
-PROJECT_ID="${PROJECT_ID:-gujarati-transcriber-369}"
+# Settings shared by setup.sh, deploy.sh and guardrails.sh. Run the scripts from the repository root.
+# Put your own values (at least PROJECT_ID) in deploy/config.local.sh, which Git ignores, or in the environment:
+# that file is read first, and each setting below only fills in what it leaves unset.
+[[ -f deploy/config.local.sh ]] && source deploy/config.local.sh
+PROJECT_ID="${PROJECT_ID:-your-project-id}"
 REGION="${REGION:-asia-southeast1}"         # Singapore: closest Cloud Run L4 GPU region to India
 SERVICE="${SERVICE:-gujarati-transcriber}"  # the website: CPU only, never a GPU
 GPU_JOB="${GPU_JOB:-${SERVICE}-gpu}"        # the Cloud Run job that transcribes one recording on an L4 GPU, then exits

@@ -43,7 +43,7 @@ The site password is the account: everyone who signs in, on any device, sees, op
    ```
 4. **Hugging Face token.** At [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens), create a token with **read** access. The build uses it to download the models.
 5. **GPU quota.** A project gets a quota of 3 L4 GPUs (without zonal redundancy) automatically on its first GPU deployment in a region, which is more than this setup uses. Only request more under IAM & Admin → Quotas if a deploy reports a quota error.
-6. **Edit `deploy/config.sh`.** Set `PROJECT_ID`, and choose a `REGION` that offers Cloud Run L4 GPUs (see Google's [Cloud Run GPU docs](https://cloud.google.com/run/docs/configuring/services/gpu) for the current list; pick the one nearest your users).
+6. **Create `deploy/config.local.sh`** (Git ignores it) with your `PROJECT_ID="..."` and any other settings from `deploy/config.sh` you want to change. Set `PROJECT_ID`, and choose a `REGION` that offers Cloud Run L4 GPUs (see Google's [Cloud Run GPU docs](https://cloud.google.com/run/docs/configuring/services/gpu) for the current list; pick the one nearest your users).
 7. **Run the setup script** from the repository folder. It turns on the needed Google services, creates the image repository, storage bucket and secrets, and grants permissions. It asks for your Hugging Face token and a site password without displaying them.
    ```bash
    deploy/setup.sh
@@ -125,7 +125,7 @@ gcloud run services update-traffic gujarati-transcriber --region asia-southeast1
 ```
 
 ```bash
-gcloud run jobs update gujarati-transcriber-gpu --region asia-southeast1 --image asia-southeast1-docker.pkg.dev/gujarati-transcriber-369/gujlish/gujarati-transcriber:PREVIOUS_COMMIT
+gcloud run jobs update gujarati-transcriber-gpu --region asia-southeast1 --image asia-southeast1-docker.pkg.dev/PROJECT_ID/gujlish/gujarati-transcriber:PREVIOUS_COMMIT
 ```
 
 Traffic then stays on that revision, even after later deploys, until you send it back to the newest one (after deploying the fix):
