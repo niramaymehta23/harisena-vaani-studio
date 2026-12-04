@@ -59,7 +59,11 @@ class FakeCli:
 
 class CreateTest(unittest.TestCase):
     def create(self, cli: FakeCli) -> str:
-        with mock.patch.object(daytona.subprocess, "run", cli), mock.patch.object(daytona.time, "sleep"):
+        with (
+            mock.patch.object(daytona.shutil, "which", return_value="/usr/local/bin/daytona"),  # the CLI may be absent
+            mock.patch.object(daytona.subprocess, "run", cli),
+            mock.patch.object(daytona.time, "sleep"),
+        ):
             try:
                 return daytona.create("image")
             except daytona.StudioError as error:
