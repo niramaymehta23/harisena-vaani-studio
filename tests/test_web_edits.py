@@ -94,6 +94,26 @@ class TestEdits(unittest.TestCase):
         self.app.extensions["asr_jobs"][self.job_id]["gujlish"] = {"status": "running"}
         self.assertEqual(self.edit().status_code, 409)
 
+    def test_a_fix_and_a_remembered_fix_have_a_size_limit(self):
+        """A fix rewrites the transcript under the site's one edit lock, and one that is remembered is applied to every
+        later transcription: neither may be of any size. A long passage can still be fixed without remembering it."""
+        transcript = self.json.read_text(encoding="utf-8")
+        for field in ("correct", "correct_gujlish"):
+            with self.subTest(field):
+                response = self.edit(remember=False, **{field: "ક" * 1001})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("1000 characters", response.json["error"])
+        self.assertEqual(self.json.read_text(encoding="utf-8"), transcript)
+        long = "ક" * 201
+        response = self.edit(correct=long)  # remembered, as the editor does unless told not to
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("200 characters", response.json["error"])
+        self.assertEqual(self.json.read_text(encoding="utf-8"), transcript)
+        self.assertEqual(self.edit(correct=long, remember=False).status_code, 200)
+        self.assertEqual(self.edit(heard=long, correct="નિરામય").status_code, 400)  # what was heard counts too
+        self.assertEqual(self.edit(heard=long, correct="નિરામય", remember=False).status_code, 200)
+        self.assertFalse(self.dictionary.exists())
+
     def test_english_made_before_a_fix_is_marked_stale(self):
         english = {"kind": "translation", "segments": [
             {"start": 0, "end": 4, "source": "નીરમય આવ્યો, નીરમય!", "text": "Nirmay came, Nirmay!"},

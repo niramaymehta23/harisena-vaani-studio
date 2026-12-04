@@ -98,6 +98,10 @@ CATALOGUE_VERSION = 2
 CATALOGUE_FIELDS = ("name", "model", "mode", "status", "progress", "message", "duration", "processed", "size")
 CATALOGUE_FIELDS += ("sha256", "started")
 TITLE_LIMIT = 120  # characters in a talk's name
+EDIT_LIMIT = 1000  # characters a word fix may put in: a whole passage at most
+# characters of a fix the dictionary remembers (what was heard, and what replaces it), as many as the editor suggests
+# spellings for: every later transcription applies each one
+RULE_LIMIT = 200
 # Bytes (UTF-8) in a recording's file name. Linux allows 255 a name, and the files of a talk's steps add up to 35 to
 # its stem (".<stem>.gujlish.en.captions.partial.jsonl"), and a copy's number 3 more.
 FILENAME_BYTES = 200
@@ -2171,6 +2175,11 @@ def create_app(
             return jsonify(error="Choose the words to replace."), 400
         if not correct:
             return jsonify(error="Type the correct word."), 400
+        if max(len(correct), len(correct_gujlish)) > EDIT_LIMIT:
+            return jsonify(error=f"Keep a fix to {EDIT_LIMIT} characters."), 400
+        if body.get("remember", True) and max(len(heard), len(correct), len(correct_gujlish)) > RULE_LIMIT:
+            message = f"Fixes of up to {RULE_LIMIT} characters are remembered. Untick Remember to fix a longer passage."
+            return jsonify(error=message), 400
         if job.get("status") != "complete" or not job.get("json"):
             return jsonify(error="Finish the transcript first."), 409
         if busy(job, "gujlish"):
