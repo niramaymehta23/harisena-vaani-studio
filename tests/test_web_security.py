@@ -3,9 +3,14 @@ the folder where recordings sent in pieces wait."""
 
 import os
 import stat
+import time
 from pathlib import Path
+from threading import Event, Thread
 from unittest.mock import patch
 
+from flask import Request
+
+import web.server as server
 from tests.test_hosted import HostedBase
 
 REBOUND = "http://rebind.example:8765"  # a name an attacker points at 127.0.0.1 once their page has loaded
@@ -82,3 +87,67 @@ class TestUploadFolder(HostedBase):
         form = {"upload_id": upload_id, "name": "talk.wav", "model": "flex"}
         self.assertEqual(client.post("/api/jobs", data=form).status_code, 400)
         self.assertEqual(list((self.root / "recordings").glob("*")), [])
+
+
+class TestUploadLimits(HostedBase):
+    """On Cloud Run the temporary folder is memory, so what waits there is limited, per browser and for everyone."""
+
+    def put(self, client, upload_id, data, offset=0):
+        return client.put(f"/api/uploads/{upload_id}?offset={offset}", data=data)
+
+    def test_a_browser_keeps_a_few_uploads_open_and_its_oldest_makes_way(self):
+        client = self.app().test_client()
+        ids = [client.post("/api/uploads").json["id"] for _ in range(server.OPEN_UPLOADS_PER_BROWSER)]
+        oldest = next((self.root / "tmp" / "vaani-uploads").glob(f"*-{ids[0]}.part"))
+        os.utime(oldest, (time.time() - 60,) * 2)  # e.g. an upload cancelled a minute ago
+        self.assertEqual(client.post("/api/uploads").status_code, 201)
+        self.assertEqual(self.put(client, ids[0], b"a").status_code, 404)
+        for upload_id in ids[1:]:
+            self.assertEqual(self.put(client, upload_id, b"a").status_code, 200)
+
+    def test_only_so_many_uploads_wait_on_the_site(self):
+        app = self.app()
+        for _ in range(server.OPEN_UPLOADS):
+            self.assertEqual(app.test_client().post("/api/uploads").status_code, 201)
+        refused = app.test_client().post("/api/uploads")  # each a new browser, or one that dropped its cookie
+        self.assertEqual(refused.status_code, 429)
+        self.assertIn("Try again", refused.json["error"])
+
+    def test_all_uploads_together_stay_within_a_budget(self):
+        app = self.app(max_upload_mb=1)  # so two recordings' worth, 2 MB, may wait at once
+        piece = b"x" * (900 * 1024)
+        for _ in range(2):
+            client = app.test_client()
+            self.assertEqual(self.put(client, client.post("/api/uploads").json["id"], piece).status_code, 200)
+        client = app.test_client()
+        upload_id = client.post("/api/uploads").json["id"]
+        refused = self.put(client, upload_id, piece)
+        self.assertEqual(refused.status_code, 413)
+        self.assertIn("Try again", refused.json["error"])
+        self.assertEqual(self.put(client, upload_id, b"a").status_code, 404)  # removed: sent again later
+
+    def test_a_piece_sent_twice_at_once_is_added_once(self):
+        app = self.app()
+        first = app.test_client()
+        upload_id = first.post("/api/uploads").json["id"]
+        second = app.test_client()
+        second.set_cookie("session", first.get_cookie("session").value)  # the same browser, e.g. a retry
+        reading, go_on = Event(), Event()
+        read = Request.get_data
+
+        def held(request, *args, **kwargs):
+            if not reading.is_set():
+                reading.set()
+                go_on.wait(5)
+            return read(request, *args, **kwargs)
+
+        answers = []
+        with patch.object(Request, "get_data", held):
+            slow = Thread(target=lambda: answers.append(self.put(first, upload_id, b"abc")))
+            slow.start()
+            self.assertTrue(reading.wait(5))
+            answers.append(self.put(second, upload_id, b"abc"))
+            go_on.set()
+            slow.join(5)
+        self.assertEqual(sorted(answer.status_code for answer in answers), [200, 409])
+        self.assertEqual(next((self.root / "tmp" / "vaani-uploads").glob("*.part")).read_bytes(), b"abc")

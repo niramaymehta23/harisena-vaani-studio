@@ -74,6 +74,11 @@ CRASH_LINE = re.compile(r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception|Exit
 UPLOAD_CHUNK_BYTES = 8 * 1024**2  # Cloud Run caps a request body at 32 MiB, so large files arrive in pieces
 UPLOADS_FOLDER = "vaani-uploads"  # in the temporary folder (local disk, not the mounted bucket): see private_folder
 NO_LINKS = getattr(os, "O_NOFOLLOW", 0)  # an open that fails on a link instead of following it
+# Cloud Run's temporary folder is memory, so what waits there is limited. A browser sends one recording at a time:
+# it keeps at most this many uploads open, its oldest making way (an upload cancelled leaves its pieces behind).
+OPEN_UPLOADS_PER_BROWSER = 3
+OPEN_UPLOADS = 20  # on the whole site
+UPLOADS_BUDGET = 2  # and all of them together at most this many times the upload limit
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"queued", "loading", "transcribing"}
 SWEEP_EVERY_SECONDS = 600
@@ -102,6 +107,7 @@ GPU_LIMIT_MESSAGE = (
     "It resets on the 1st (UTC), or the site owner can raise it."
 )
 BUSY_MESSAGE = "A recording is already being transcribed. Pause or cancel it, or wait for it to finish."
+UPLOADS_FULL = "Too many recordings are being sent to this site just now. Try again in a few minutes."
 # Direction overrides and isolates: in a name they would turn the text shown after it around.
 BIDI_CONTROLS = frozenset("‪‫‬‭‮⁦⁧⁨⁩")
 # Sent with every response: no framing (clickjacking), no MIME sniffing, and only this site's own scripts, styles,
@@ -590,6 +596,7 @@ def create_app(
     claims = set()  # requests let through to start a transcription on a hosted site, until they end (take_the_place)
     uploads_dir: list[Path] = []  # where pieces of uploads wait (upload_folder), made at the first upload
     uploads_lock = Lock()
+    pieces_lock = Lock()  # the waiting pieces are checked and added to one request at a time
     last_sweep = [0.0]
     sequence = [0]
     recovered = [False]
@@ -1570,8 +1577,28 @@ def create_app(
                 return jsonify(error=BUSY_MESSAGE), 429
         drop_stale_uploads()
         upload_id = uuid4().hex
-        os.close(os.open(upload_path(upload_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_LINKS, 0o600))
+        mine = f"{browser_tag()}-"
+        with pieces_lock:
+            waiting = sorted(waiting_pieces(), key=lambda piece: piece[1])  # oldest first
+            own = [path for path, _, _ in waiting if path.name.startswith(mine)]
+            for path in own[: max(0, len(own) - OPEN_UPLOADS_PER_BROWSER + 1)]:
+                path.unlink(missing_ok=True)
+                waiting = [piece for piece in waiting if piece[0] != path]
+            if len(waiting) >= OPEN_UPLOADS:
+                return jsonify(error=UPLOADS_FULL), 429
+            os.close(os.open(upload_path(upload_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_LINKS, 0o600))
         return jsonify(id=upload_id), 201
+
+    def waiting_pieces() -> list[tuple[Path, float, int]]:
+        """The pieces of uploads waiting: each file, when it was last added to, and its size."""
+        found = []
+        for path in upload_folder().glob("*.part"):
+            try:
+                info = os.lstat(path)
+            except OSError:
+                continue  # finished or removed meanwhile
+            found.append((path, info.st_mtime, info.st_size))
+        return found
 
     def drop_stale_uploads() -> None:
         """Remove pieces of uploads that stopped coming in an hour ago. On Cloud Run this folder is in memory, and the
@@ -1588,22 +1615,31 @@ def create_app(
     def upload_chunk(upload_id):
         """Append one piece. `offset` must equal the bytes received so far, so a resent piece is never doubled."""
         path = upload_path(upload_id)
-        try:
-            handle = os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | NO_LINKS), "ab")
-        except OSError:  # not there, or a link
-            abort(404)
-        with handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        limit = settings.max_upload_mb * 1024**2
+        too_large = jsonify(error=f"This file exceeds the {round(settings.max_upload_mb)} MB upload limit."), 413
+        if (request.content_length or 0) > UPLOAD_CHUNK_BYTES:  # said before it is read
+            path.unlink(missing_ok=True)
+            return too_large
+        data = request.get_data(cache=False)  # read before the lock: a slow sender holds up no one else
+        with pieces_lock:  # so two copies of a piece sent at once are both checked against the same offset
+            try:
+                handle = os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | NO_LINKS), "ab")
+            except OSError:  # not there, or a link
                 abort(404)
-            size = os.fstat(handle.fileno()).st_size
-            offset = request.args.get("offset", type=int)
-            if offset != size:
-                return jsonify(error="Upload out of order.", received=size), 409
-            data = request.get_data(cache=False)
-            if len(data) > UPLOAD_CHUNK_BYTES or size + len(data) > settings.max_upload_mb * 1024**2:
-                path.unlink(missing_ok=True)
-                return jsonify(error=f"This file exceeds the {round(settings.max_upload_mb)} MB upload limit."), 413
-            handle.write(data)
+            with handle:
+                if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    abort(404)
+                size = os.fstat(handle.fileno()).st_size
+                offset = request.args.get("offset", type=int)
+                if offset != size:
+                    return jsonify(error="Upload out of order.", received=size), 409
+                if len(data) > UPLOAD_CHUNK_BYTES or size + len(data) > limit:
+                    path.unlink(missing_ok=True)
+                    return too_large
+                if sum(piece[2] for piece in waiting_pieces()) + len(data) > UPLOADS_BUDGET * limit:
+                    path.unlink(missing_ok=True)  # sent again later, from the start
+                    return jsonify(error=UPLOADS_FULL), 413
+                handle.write(data)
         return jsonify(received=size + len(data))
 
     def store_upload(upload, partial, filename) -> tuple[Path, bool, str]:
