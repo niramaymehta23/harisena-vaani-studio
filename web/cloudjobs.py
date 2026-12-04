@@ -60,8 +60,9 @@ class CloudRunJobs:
             url,
             data=json.dumps(body).encode() if body is not None else None,
             method=method,
-            headers={"Authorization": f"Bearer {self._auth()}", "Content-Type": "application/json"},
+            headers={"Content-Type": "application/json"},
         )
+        request.add_unredirected_header("Authorization", f"Bearer {self._auth()}")  # never on to a redirect's address
         with self.open(request, timeout=30) as response:
             return json.loads(response.read() or b"{}")
 
