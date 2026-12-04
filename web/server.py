@@ -215,6 +215,26 @@ def last_error(logs: list[str], fallback: str) -> str:
     return f"{fallback} ({crash})" if crash else fallback
 
 
+# How a Gemini failure's message begins (transcriber.english.llm.LLMError). The rest can be Google's answer word for
+# word (quota names, the project's number), so a hosted site shows its visitors a plain message instead; the server's
+# log keeps it all (log_failure).
+GEMINI_FAILURE = re.compile(
+    r"(?:HTTP (\d{3}) from |Could not reach |Unreadable response from |Unexpected response from )"
+)
+
+
+def plain_error(message: str) -> str:
+    """`message` as a hosted site's page shows it: a Gemini failure in plain words, anything else as it is."""
+    failure = GEMINI_FAILURE.match(message)
+    if not failure:
+        return message
+    if failure[1] == "429":
+        return "Gemini is busy, or this site's Gemini allowance is used up for now. Try again later."
+    if failure[1] in {"401", "403"}:
+        return "Gemini turned this site's key down. Try again later, or ask the site owner to check it."
+    return "Gemini could not finish this step just now. Try again in a moment."
+
+
 def log_failure(what: str, code: int, logs: list[str]) -> None:
     """Put a failed worker's last output in the server's log (the site's Cloud Run logs), as the page shows one line."""
     print(f"{what} failed (exit code {code}). Its last output:", *(f"  {line}" for line in logs), sep="\n", flush=True)
@@ -1299,7 +1319,8 @@ def create_app(
             set_stage(job, key, status="complete", progress=100, message="Ready")
         else:
             log_failure(f"{verb} for run {job_id}", code, logs)
-            set_stage(job, key, status="error", message=last_error(logs, f"{verb} stopped. Start it again to resume."))
+            message = last_error(logs, f"{verb} stopped. Start it again to resume.")
+            set_stage(job, key, status="error", message=plain_error(message) if settings.hosted else message)
         done = job[key]["status"] == "complete"
         finish_pending(job["run_dir"], {key}, progressed=done)
         save_catalogue()

@@ -1,9 +1,11 @@
 """The web server against hostile pages and visitors: other sites' pages, DNS rebinding, edits racing a delete, and
 the folder where recordings sent in pieces wait."""
 
+import io
 import os
 import stat
 import time
+from contextlib import redirect_stdout
 from pathlib import Path
 from threading import Event, Thread
 from unittest.mock import patch
@@ -12,6 +14,7 @@ from flask import Request
 
 import web.server as server
 from tests.test_hosted import HostedBase
+from tests.test_web_catalogue import CatalogueBase
 
 REBOUND = "http://rebind.example:8765"  # a name an attacker points at 127.0.0.1 once their page has loaded
 
@@ -151,3 +154,35 @@ class TestUploadLimits(HostedBase):
             slow.join(5)
         self.assertEqual(sorted(answer.status_code for answer in answers), [200, 409])
         self.assertEqual(next((self.root / "tmp" / "vaani-uploads").glob("*.part")).read_bytes(), b"abc")
+
+
+class TestErrorsShown(CatalogueBase):
+    # What a Gemini failure prints (transcriber.english.llm.LLMError): Google's answer word for word.
+    DETAIL = (
+        "HTTP 429 from https://generativelanguage.googleapis.com/v1beta/openai/chat/completions: "
+        '{"error": {"message": "Quota exceeded for consumer project_number:000000000000"}}'
+    )
+
+    def fail_translation(self, hosted: bool) -> tuple[str, str]:
+        """A translation whose Gemini call failed: what its page shows, and what the server logged."""
+        self.use_new_storage()
+        self.add_talk(1, stages=("gujlish",))
+        self.start(hosted=hosted)
+        job_id = self.history()[0]["id"]
+        with patch.dict("os.environ", {"GEMINI_API_KEY": "g"}):
+            self.assertEqual(self.client.post(f"/api/jobs/{job_id}/translate").status_code, 202)
+        function, args = self.executor.tasks.pop(0)
+        log = io.StringIO()
+        with patch("web.server.run_worker", return_value=(1, [f"Error: {self.DETAIL}"])), redirect_stdout(log):
+            function(*args)
+        return self.open(job_id)["translation"]["message"], log.getvalue()
+
+    def test_a_hosted_site_shows_a_gemini_failure_plainly_and_logs_it_in_full(self):
+        shown, logged = self.fail_translation(hosted=True)
+        self.assertNotIn("project_number", shown)
+        self.assertNotIn("googleapis", shown)
+        self.assertIn("Try again", shown)
+        self.assertIn(self.DETAIL, logged)
+
+    def test_a_local_site_shows_the_owner_the_detail(self):
+        self.assertEqual(self.fail_translation(hosted=False)[0], self.DETAIL)
