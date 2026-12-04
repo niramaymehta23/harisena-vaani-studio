@@ -41,5 +41,14 @@ class DependencyLockTests(unittest.TestCase):
         self.assertFalse(differ, f"the checks and the image pin different versions: {differ}; run deploy/lock.sh")
 
 
+class ActionPinTests(unittest.TestCase):
+    def test_ci_actions_are_pinned_to_commits(self):
+        """A tag such as v4 can be moved to other code; a commit cannot."""
+        for workflow in (ROOT / ".github" / "workflows").glob("*.yml"):
+            for action in re.findall(r"^\s*-?\s*uses:\s*(\S+)", workflow.read_text(), re.MULTILINE):
+                with self.subTest(workflow=workflow.name, action=action):
+                    self.assertRegex(action, r"@[0-9a-f]{40}$", "pin it to the commit its release tag names")
+
+
 if __name__ == "__main__":
     unittest.main()
