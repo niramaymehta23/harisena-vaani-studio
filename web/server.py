@@ -111,8 +111,11 @@ UPLOADS_FULL = "Too many recordings are being sent to this site just now. Try ag
 # Direction overrides and isolates: in a name they would turn the text shown after it around.
 BIDI_CONTROLS = frozenset("‪‫‬‭‮⁦⁧⁨⁩")
 # Sent with every response: no framing (clickjacking), no MIME sniffing, and only this site's own scripts, styles,
-# fonts and media (the page has no inline script or style; word and moment audio play from blob: URLs).
+# fonts and media (the page has no inline script or style; word and moment audio play from blob: URLs). Pages of
+# other sites can neither keep a hold on a window of this one nor load its answers into theirs.
 SECURITY_HEADERS = {
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
     "Content-Security-Policy": (
         "default-src 'self'; img-src 'self' data:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; "
         "form-action 'self'; frame-ancestors 'none'"
@@ -1500,9 +1503,13 @@ def create_app(
         if not settings.hosted and host_name(request.host) not in LOCAL_HOSTS:
             abort(400)  # DNS rebinding: see LOCAL_HOSTS
         recover()
-        # Reject cross-site upload/POST requests from other pages.
-        if request.method in {"POST", "PUT"} and request.headers.get("Origin"):
-            if urlparse(request.headers["Origin"]).netloc.lower() != request.host.lower():
+        # Reject changes asked for by other sites' pages: by the Origin the browser names, or, where it names none,
+        # by where it says the request came from.
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            if request.headers.get("Origin"):
+                if urlparse(request.headers["Origin"]).netloc.lower() != request.host.lower():
+                    abort(403)
+            if request.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}:
                 abort(403)
         if settings.password and not signed_in() and request.endpoint not in {"login", "static", "health"}:
             if request.path.startswith("/api/"):
@@ -1521,6 +1528,9 @@ def create_app(
     def secure_headers(response):
         for name, value in SECURITY_HEADERS.items():
             response.headers.setdefault(name, value)
+        # Answers about talks are kept by no cache, the browser's included; only short audio says how long it keeps.
+        if request.path.startswith("/api/") and "max-age" not in response.headers.get("Cache-Control", ""):
+            response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.get("/health")  # Cloud Run reserves /healthz
