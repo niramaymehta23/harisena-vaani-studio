@@ -1501,8 +1501,9 @@ def create_app(
                 path.unlink(missing_ok=True)
 
     def recover():
-        """Once per server start, before any request is answered, load the runs (the catalogue, when trusted) and
-        resume the work a restart cut short. Requests that arrive meanwhile wait, so none sees the runs half loaded."""
+        """Once per server start, before the first request from someone who may use the site is answered (it passed
+        guard_requests), load the runs (the catalogue, when trusted) and resume the work a restart cut short. Requests
+        that arrive meanwhile wait, so none sees the runs half loaded."""
         if recovered[0]:
             return
         with recover_lock:
@@ -1566,6 +1567,19 @@ def create_app(
             return
         transcribe = job["status"] == "error"
         pending = [key for key in meta.get("pending", []) if key in STAGES] if job["status"] == "complete" else []
+        # The rules a step started by hand keeps (start_stage, create_job): Gemini only where it is allowed, and on a
+        # hosted site one transcription running or waiting at a time. A step that may not go on says why, or waits for
+        # you to resume it.
+        off = [key for key in pending if needs_gemini(key, meta.get("engine", "auto"))] if not gemini_ready() else []
+        if off:
+            update_meta(run_dir, lambda meta: meta.update(pending=[k for k in meta.get("pending", []) if k not in off]))
+            with lock:
+                for key in off:
+                    job[key] = {"status": "error", "message": gemini_off()}
+            pending = [key for key in pending if key not in off]
+        if transcribe and settings.hosted:
+            with lock:
+                transcribe = not site_busy()
         if not transcribe and not pending:
             return
         if meta.get("resumes", 0) >= MAX_RESUMES:
@@ -1610,7 +1624,6 @@ def create_app(
     def guard_requests():
         if not settings.hosted and host_name(request.host) not in LOCAL_HOSTS:
             abort(400)  # DNS rebinding: see LOCAL_HOSTS
-        recover()
         # Reject changes asked for by other sites' pages: by the Origin the browser names, or, where it names none,
         # by where it says the request came from.
         if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -1619,10 +1632,13 @@ def create_app(
                     abort(403)
             if request.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}:
                 abort(403)
-        if settings.password and not signed_in() and request.endpoint not in {"login", "static", "health"}:
+        if settings.password and not signed_in():
+            if request.endpoint in {"login", "static", "health"}:
+                return None  # these need no talks: a visitor without the password does not start the server's work
             if request.path.startswith("/api/"):
                 return jsonify(error="Sign in again: your session has ended."), 401
             return redirect(url_for("login"))
+        recover()
 
     # A signed-in browser keeps a mark of the password it signed in with, keyed with the secret key (so the cookie
     # reveals nothing about the password). Changing the password signs every browser out.
@@ -1658,8 +1674,7 @@ def create_app(
                 session.permanent = True
                 session["authed"] = password_mark
                 return redirect(url_for("index"))
-            sign_in.failed()
-            time.sleep(1)  # slows down password guessing
+            sign_in.failed()  # guesses are limited by count on the whole site, without holding one of its threads
             error = "That password is not right."
         return render_template("login.html", error=error), 401 if error else 200
 
@@ -1696,8 +1711,8 @@ def create_app(
     def take_the_place() -> bool:
         """On a hosted site one recording is transcribed or waits to be at a time, whichever browser started it: False
         while one is. A request let through holds the site's place until it ends (free_place), by when it has queued
-        its run or given up, so two requests at once are never both let through. Work a restart picks up again is
-        not asked here."""
+        its run or given up, so two requests at once are never both let through. Work a restart picks up again asks
+        site_busy itself (resume_run)."""
         if not settings.hosted:
             return True
         with lock:
@@ -1962,6 +1977,15 @@ def create_app(
         # Hosted sites use Gemini only when the owner allows it, because it runs on the owner's key.
         return gemini_available() and (not settings.hosted or settings.allow_gemini)
 
+    def needs_gemini(key: str, engine: str = "auto") -> bool:
+        return key != "gujlish" or engine == "gemini"
+
+    def gemini_off() -> str:
+        """Why a step that needs Gemini cannot run here."""
+        if settings.hosted:
+            return "Translation and summaries are not enabled on this site."
+        return "Set GEMINI_API_KEY in the terminal before starting the app (see the README)."
+
     @app.get("/api/capabilities")
     def capabilities():
         # Whether translation/summaries can run. The key itself stays in the server's environment.
@@ -1978,10 +2002,8 @@ def create_app(
     def start_stage(job_id, *keys, engine="auto"):
         with lock:
             find_job(job_id)
-        if (set(keys) - {"gujlish"} or engine == "gemini") and not gemini_ready():
-            if settings.hosted:
-                return jsonify(error="Translation and summaries are not enabled on this site."), 400
-            return jsonify(error="Set GEMINI_API_KEY in the terminal before starting the app (see the README)."), 400
+        if any(needs_gemini(key, engine) for key in keys) and not gemini_ready():
+            return jsonify(error=gemini_off()), 400
         with lock:
             job = find_job(job_id)
             if job.get("status") != "complete" or not job.get("json"):
