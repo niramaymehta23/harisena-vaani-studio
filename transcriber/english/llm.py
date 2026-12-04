@@ -63,10 +63,12 @@ def _request(
     """POST `payload` (GET when None) and return the JSON reply. Server errors are retried `retries` times, "slow down"
     replies up to `rate_limit_retries` times, waiting at most `max_wait` seconds between tries."""
     data = None if payload is None else json.dumps(payload).encode("utf-8")
-    all_headers = {"Content-Type": "application/json", **headers}
     attempt = timeouts = 0
     while True:
-        request = urllib.request.Request(url, data=data, headers=all_headers, method="GET" if data is None else "POST")
+        method = "GET" if data is None else "POST"
+        request = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method=method)
+        for name, value in headers.items():  # the key: sent to `url` only, never on to where a redirect points
+            request.add_unredirected_header(name, value)
         try:
             with urllib.request.urlopen(request, timeout=timeout) as response:
                 value = json.loads(response.read().decode("utf-8"))
