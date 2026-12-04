@@ -139,6 +139,10 @@ class TestGuardrails(DeployScriptBase):
         ]
         self.assertEqual(len(grants), 1, calls)
         self.assertGreater(grants[0], deploy)  # once the function, and so its service, exists
+        self.assertIn("KILLSWITCH_ARMED=0", calls[deploy])  # it only logs until armed
+        self.assertIn("only logs", result.stdout)
+        self.run_script("guardrails.sh", [], BILLING_ACCOUNT="000000-000000-000000", KILLSWITCH_ARMED="1")
+        self.assertIn("KILLSWITCH_ARMED=1", self.called("gcloud functions deploy")[-1])
 
 
 def load_killswitch():
@@ -192,11 +196,12 @@ class FakeGoogle:
 class TestKillSwitch(unittest.TestCase):
     def setUp(self):
         self.killswitch = load_killswitch()
+        self.armed = {"KILLSWITCH_ARMED": "1"}
 
     def spend(self, google, cost=11.0):
         message = base64.b64encode(json.dumps({"costAmount": cost, "budgetAmount": 10.0}).encode())
         event = type("Event", (), {"data": {"message": {"data": message}}})()
-        environment = {"PROJECT_ID": "p", "REGION": "r", "SERVICE": "site", "GPU_JOB": "gpu"}
+        environment = {"PROJECT_ID": "p", "REGION": "r", "SERVICE": "site", "GPU_JOB": "gpu", **self.armed}
         self.addCleanup(lambda: [error.close() for error in google.errors])
         with patch.dict("os.environ", environment), patch("urllib.request.urlopen", google.open):
             with patch("builtins.print"):
@@ -229,9 +234,12 @@ class TestKillSwitch(unittest.TestCase):
                 self.assertIn(still_done, google.short())
                 self.assertIn("500", str(raised.exception))
 
-    def test_under_budget_nothing_is_touched(self):
+    def test_under_budget_or_unarmed_nothing_is_touched(self):
         google = FakeGoogle()
         self.spend(google, cost=9.99)
+        self.assertEqual(google.requests, [])
+        self.armed = {"KILLSWITCH_ARMED": "0"}  # the default (deploy/config.sh): it only logs
+        self.spend(google)
         self.assertEqual(google.requests, [])
 
 
