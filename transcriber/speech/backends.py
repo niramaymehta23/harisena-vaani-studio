@@ -16,7 +16,11 @@ from pathlib import Path
 import numpy as np
 
 FLEX_REPO = "bodhan-ai/indic-transcribe-flex"
+# Flex's wrapper is Python code from its repository and runs here, so it loads from a commit that was reviewed.
+# VAANI_FLEX_REVISION picks another. The image fetches the same commits (Dockerfile, deploy/fetch_models.py).
+FLEX_REVISION = "ecba9bac9013c0340fe814b336897ee51ed80be9"
 GUJLISH_REPO = "WhissleAI/speech-tagger_gujlish_wav2vec2_meta"
+GUJLISH_REVISION = "e09a3c21362acbae78468e051c22a57b8bd7547f"  # weights only (safetensors), as of 15 May 2026
 META_TOKEN = re.compile(r"^(?:AGE|GENDER|EMOTION|INTENT|ENTITY)_.+|^END$")
 
 
@@ -41,9 +45,8 @@ class FlexBackend:
     def __init__(self, device: str):
         from huggingface_hub import snapshot_download
 
-        # The Flex wrapper is Python code from the model repository and is executed below. Set
-        # VAANI_FLEX_REVISION to a commit hash you have reviewed to stop upstream changes from altering behavior.
-        revision = os.environ.get("VAANI_FLEX_REVISION") or None
+        # The Flex wrapper is Python code from the model repository and is executed below (see FLEX_REVISION).
+        revision = os.environ.get("VAANI_FLEX_REVISION") or FLEX_REVISION
         model_dir = Path(snapshot_download(FLEX_REPO, ignore_patterns=["nemo/*"], revision=revision))
         sys.path.insert(0, str(model_dir))
         try:
@@ -82,8 +85,8 @@ class GujlishBackend:
 
         self.torch = torch
         self.device = device
-        self.model = Wav2Vec2ForCTC.from_pretrained(GUJLISH_REPO).to(device).eval()
-        vocab_path = hf_hub_download(GUJLISH_REPO, "vocab.json")
+        self.model = Wav2Vec2ForCTC.from_pretrained(GUJLISH_REPO, revision=GUJLISH_REVISION).to(device).eval()
+        vocab_path = hf_hub_download(GUJLISH_REPO, "vocab.json", revision=GUJLISH_REVISION)
         vocab = json.loads(Path(vocab_path).read_text(encoding="utf-8"))
         self.id_to_token = {token_id: token for token, token_id in vocab.items()}
         self.blank_id = self.model.config.pad_token_id
