@@ -15,7 +15,8 @@ import re
 from bisect import bisect_right
 from pathlib import Path
 
-from transcriber.english.llm import LLMError, parse_json_object
+from transcriber.english.llm import LLMError
+from transcriber.english.publish_common import call_json, list_of, text_of
 from transcriber.files.storage import stage_paths
 from transcriber.files.textutil import escape_tags, fmt_time, parse_time, sha, write_json
 
@@ -122,24 +123,6 @@ def build_sections(segments: list[dict], section_chars: int) -> list[tuple[float
     return sections
 
 
-def _call_json(llm, user: str, max_tokens: int) -> dict:
-    last_error: LLMError | None = None
-    for attempt in range(2):
-        prompt = user if not attempt else user + "\n\nReturn ONLY one valid JSON object, with no other text."
-        completion = llm.complete(SYSTEM, prompt, max_tokens=max_tokens, temperature=0.2)
-        try:
-            return parse_json_object(completion.text)
-        except LLMError as error:
-            last_error = error
-            if completion.truncated:
-                max_tokens *= 2
-    raise last_error or LLMError("The model did not return JSON")
-
-
-def _list(value: object) -> list:
-    return value if isinstance(value, list) else []
-
-
 def _norm(text: str) -> str:
     return re.sub(r"\W+", " ", text.casefold()).strip()
 
@@ -162,13 +145,10 @@ def finalize(summary: dict, segments: list[dict]) -> dict:
         index = bisect_right(starts, seconds + 0.5) - 1  # latest marker at or before the cited time (+0.5 s slack)
         return fmt_time(starts[max(0, index)])
 
-    def text(value: object) -> str:
-        return value.strip() if isinstance(value, str) else ""
-
     result = {
-        "title": text(summary.get("title")) or UNTITLED,
-        "one_line": text(summary.get("one_line")),
-        "overview": text(summary.get("overview")),
+        "title": text_of(summary.get("title")) or UNTITLED,
+        "one_line": text_of(summary.get("one_line")),
+        "overview": text_of(summary.get("overview")),
         "themes": [],
         "stories": [],
         "quotes": [],
@@ -176,40 +156,40 @@ def finalize(summary: dict, segments: list[dict]) -> dict:
         "names_terms": [],
         "unclear": [],
     }
-    for theme in _list(summary.get("themes")):
-        if isinstance(theme, dict) and text(theme.get("theme")):
+    for theme in list_of(summary.get("themes")):
+        if isinstance(theme, dict) and text_of(theme.get("theme")):
             points = [
-                {"point": text(p.get("point")), "t": snap(p.get("t"))}
-                for p in _list(theme.get("points"))
-                if isinstance(p, dict) and text(p.get("point"))
+                {"point": text_of(p.get("point")), "t": snap(p.get("t"))}
+                for p in list_of(theme.get("points"))
+                if isinstance(p, dict) and text_of(p.get("point"))
             ]
             result["themes"].append(
-                {"theme": text(theme["theme"]), "summary": text(theme.get("summary")), "points": points}
+                {"theme": text_of(theme["theme"]), "summary": text_of(theme.get("summary")), "points": points}
             )
-    for story in _list(summary.get("stories")):
-        if isinstance(story, dict) and (text(story.get("title")) or text(story.get("what_happened"))):
+    for story in list_of(summary.get("stories")):
+        if isinstance(story, dict) and (text_of(story.get("title")) or text_of(story.get("what_happened"))):
             result["stories"].append(
                 {
-                    "title": text(story.get("title")) or "Story",
-                    "what_happened": text(story.get("what_happened")),
-                    "point_of_story": text(story.get("point_of_story")),
+                    "title": text_of(story.get("title")) or "Story",
+                    "what_happened": text_of(story.get("what_happened")),
+                    "point_of_story": text_of(story.get("point_of_story")),
                     "start": snap(story.get("start")),
                     "end": snap(story.get("end")),
                 }
             )
-    for quote in _list(summary.get("quotes")):
-        if isinstance(quote, dict) and text(quote.get("quote")):
-            words = text(quote["quote"]).strip('"“”')
+    for quote in list_of(summary.get("quotes")):
+        if isinstance(quote, dict) and text_of(quote.get("quote")):
+            words = text_of(quote["quote"]).strip('"“”')
             result["quotes"].append(
                 {"quote": words, "t": snap(quote.get("t")), "verified": quote_found(words, haystack)}
             )
     for key, field in (("asks", "item"), ("unclear", "issue")):
-        for item in _list(summary.get(key)):
-            if isinstance(item, dict) and text(item.get(field)):
-                result[key].append({field: text(item[field]), "t": snap(item.get("t"))})
-    for item in _list(summary.get("names_terms")):
-        if isinstance(item, dict) and text(item.get("term")):
-            result["names_terms"].append({"term": text(item["term"]), "note": text(item.get("note"))})
+        for item in list_of(summary.get(key)):
+            if isinstance(item, dict) and text_of(item.get(field)):
+                result[key].append({field: text_of(item[field]), "t": snap(item.get("t"))})
+    for item in list_of(summary.get("names_terms")):
+        if isinstance(item, dict) and text_of(item.get("term")):
+            result["names_terms"].append({"term": text_of(item["term"]), "note": text_of(item.get("note"))})
     return result
 
 
@@ -314,7 +294,7 @@ def run_summary(
     try:
         if len(sections) == 1:
             report(0, 1)
-            raw = _call_json(llm, _final_prompt_single(sections[0][2]), 6000)
+            raw = call_json(llm, SYSTEM, _final_prompt_single(sections[0][2]), 6000, temperature=0.2)
             report(1, 1)
         else:
             total = len(sections) + 1
@@ -322,7 +302,7 @@ def run_summary(
             for index, (start, end, timeline) in enumerate(sections):
                 key = f"map-{index}"
                 if key not in cache:
-                    cache[key] = _call_json(llm, _extract_prompt(timeline, start, end), 4096)
+                    cache[key] = call_json(llm, SYSTEM, _extract_prompt(timeline, start, end), 4096, temperature=0.2)
                     write_json(cache_path, {"meta": meta, "parts": cache})
                 parts.append(cache[key])
                 report(index + 1, total)
@@ -333,11 +313,11 @@ def run_summary(
                     group = parts[group_start : group_start + FAN_IN]
                     key = f"merge-{level}-{group_start}"
                     if key not in cache:
-                        cache[key] = _call_json(llm, _merge_prompt(group, final=False), 4096)
+                        cache[key] = call_json(llm, SYSTEM, _merge_prompt(group, final=False), 4096, temperature=0.2)
                         write_json(cache_path, {"meta": meta, "parts": cache})
                     merged.append(cache[key])
                 parts, level = merged, level + 1
-            raw = _call_json(llm, _merge_prompt(parts, final=True), 6000)
+            raw = call_json(llm, SYSTEM, _merge_prompt(parts, final=True), 6000, temperature=0.2)
             report(total, total)
     except LLMError as error:
         raise RuntimeError(f"Summary stopped: {error}") from None
