@@ -130,11 +130,11 @@ class TestStages(unittest.TestCase):
         self.assertTrue(status["youtube_missing"])
         self.assertTrue(status["summary_stale"])
         self.assertNotIn("youtube", status)
-        details = {"kind": "youtube", "title": "Who cures the soul?", "description": "About it", "tags": ["a"]}
+        details = {"kind": "youtube", "title": "Who fixes the old clock?", "description": "About it", "tags": ["a"]}
         (self.run_dir / "talk.flex.youtube.json").write_text(json.dumps(details), encoding="utf-8")
         status = self.client.get(f"/api/jobs/{self.job_id}").json
         self.assertFalse(status["youtube_missing"])
-        self.assertEqual(status["youtube"], {"title": "Who cures the soul?", "description": "About it"})
+        self.assertEqual(status["youtube"], {"title": "Who fixes the old clock?", "description": "About it"})
 
     def test_srt_downloads_for_transcript_and_translation(self):
         with self.client.get(f"/api/jobs/{self.job_id}/download/srt") as response:

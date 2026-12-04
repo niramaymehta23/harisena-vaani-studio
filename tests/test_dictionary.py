@@ -33,11 +33,11 @@ class TestApplyCorrections(unittest.TestCase):
         )
 
     def test_longest_phrase_wins_and_fix_ranges_follow_the_new_words(self):
-        segments = [{"text": "હરિ સેના ની જય"}]
-        corrections = [rule("સેના", "સૈના", "short"), rule("હરિ સેના", "હરિસેના", "long")]
+        segments = [{"text": "અમ દાવાદ ની બસ"}]
+        corrections = [rule("દાવાદ", "દાવાડ", "short"), rule("અમ દાવાદ", "અમદાવાદ", "long")]
         apply_corrections(segments, corrections)
-        self.assertEqual(segments[0]["text"], "હરિસેના ની જય")
-        self.assertEqual(segments[0]["fixes"], [{"start": 0, "end": 1, "heard": "હરિ સેના", "rule": "long"}])
+        self.assertEqual(segments[0]["text"], "અમદાવાદ ની બસ")
+        self.assertEqual(segments[0]["fixes"], [{"start": 0, "end": 1, "heard": "અમ દાવાદ", "rule": "long"}])
         segments = [{"text": "એક ભૂલ શબ્દ પછી ભૂલ"}]
         apply_corrections(segments, [rule("ભૂલ", "સાચો આખો")])
         self.assertEqual([(f["start"], f["end"]) for f in segments[0]["fixes"]], [(1, 3), (5, 7)])
