@@ -276,7 +276,9 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
   // A wide frame has the width to size the columns by whole phrases: each side on one line, or on two balanced lines
   // where it must, instead of "When / the shawl / is misused" stacked in a column a third of the space. Each side
   // takes the fewest lines that keep the type readable, the short side first, at a little over half the type size a
-  // letter with room for balanced wrapping (each column still holds its longest word).
+  // letter with room for balanced wrapping (each column still holds its longest word). A phrase layout a little smaller
+  // still reads well beside the video, and beats the bigger fallback, which stacked "We'd / use" and "Akbar / got /
+  // upset" a word a line in a narrow column of a long clip's split.
   const sideNeed = (side: "left" | "right", lines: number) =>
     Math.max(
       longest(side) * (lines === 1 ? 0.58 : (0.58 / lines) * 1.2),
@@ -288,6 +290,7 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
     return {
       font: room / (iconColumns * iconShare + 1.1 + left + right),
       share: left / (left + right),
+      leftLines,
     };
   };
   const shortLeft = longest("left") <= longest("right");
@@ -298,12 +301,15 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
         shortLeft ? phraseFit(1, 2) : phraseFit(2, 1),
         shortLeft ? phraseFit(2, 1) : phraseFit(1, 2),
         phraseFit(2, 2),
-      ].find((fit) => fit.font >= 42 * unit);
+      ].find((fit) => fit.font >= 36 * unit);
   const font = Math.min(
     (rows <= 2 ? 66 : rows === 3 ? 58 : 50) * (widest > 22 ? 0.88 : 1) * unit,
     phrased ? phrased.font : fits,
   );
   const share = phrased ? phrased.share : wrappedShare;
+  // A short side meant for one line takes its words' own width and never wraps: the estimate of a letter's width runs
+  // a little short for some faces, and "Birbal used" still broke in two in a column sized by it.
+  const oneLineLeft = phrased?.leftLines === 1;
   const icon = font * iconShare;
   const hot = look.accent;
   // One grid for the whole table (icon, words, arrow, icon, words), so every column lines up down the rows. A side
@@ -312,10 +318,10 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
   const rightIcons = scene.rows.some((row) => row.icon);
   const columns = [
     leftIcons ? `${icon}px` : null,
-    `minmax(0, ${share.toFixed(3)}fr)`,
+    oneLineLeft ? "max-content" : `minmax(0, ${share.toFixed(3)}fr)`,
     `${font * 1.1}px`,
     rightIcons ? `${icon}px` : null,
-    `minmax(0, ${(1 - share).toFixed(3)}fr)`,
+    oneLineLeft ? "minmax(0, 1fr)" : `minmax(0, ${(1 - share).toFixed(3)}fr)`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -373,7 +379,12 @@ const Compare: React.FC<Props<CompareScene>> = ({ scene, frames }) => {
               <Rise
                 at={at}
                 distance={30}
-                style={{ ...cell, ...words, color: look.soft }}
+                style={{
+                  ...cell,
+                  ...words,
+                  color: look.soft,
+                  whiteSpace: oneLineLeft ? "nowrap" : undefined,
+                }}
               >
                 {unbroken(row.left)}
               </Rise>
@@ -504,14 +515,22 @@ const List: React.FC<Props<ListScene>> = ({ scene, frames }) => {
 const Agna: React.FC<Props<AgnaScene>> = ({ scene, frames }) => {
   const look = useLook();
   const frame = useCurrentFrame();
-  const { unit } = useLayout();
+  const { unit, split, vertical } = useLayout();
   const stamp = interpolate(frame, [0, 8], [1.6, 1], { ...clamp, easing: OUT });
   const colour = look.accent;
+  // Centred, as a quote is: a lone left-aligned stamp and line sat off-centre with an empty band down the right.
+  // Only a picture standing beside it, in a wide frame, sends it left.
+  const centred = vertical || split || !scene.art?.length;
   return (
-    <Stage frames={frames} art={{ names: scene.art, size: 380, gap: 30 }}>
+    <Stage
+      frames={frames}
+      align={centred ? "center" : "flex-start"}
+      art={{ names: scene.art, size: 380, gap: 30 }}
+    >
       <div
         style={{
           display: "flex",
+          justifyContent: centred ? "center" : "flex-start",
           alignItems: "center",
           gap: 26 * unit,
           marginBottom: 40 * unit,
@@ -540,6 +559,7 @@ const Agna: React.FC<Props<AgnaScene>> = ({ scene, frames }) => {
         perWord={3}
         start={10}
         size={sizeFor(scene.text, 120, 100, 82) * unit}
+        align={centred ? "center" : "left"}
       />
     </Stage>
   );
@@ -680,8 +700,10 @@ const Story: React.FC<Props<StoryScene>> = ({ scene, frames }) => {
 const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
   const look = useLook();
   const frame = useCurrentFrame();
-  const { unit, full, pad } = useLayout();
+  const { unit, full, pad, vertical } = useLayout();
   const ring = look.accent;
+  // pictures stand beside the line in a wide frame, in the third the Stage keeps free for them
+  const beside = !vertical && (scene.art?.length ?? 0) > 0;
   return (
     <>
       <AbsoluteFill
@@ -691,7 +713,10 @@ const End: React.FC<Props<EndScene>> = ({ scene, frames }) => {
           // the rings centre on the line: they fill the same open area the Stage centres it in
           top: pad.top,
           bottom: pad.bottom,
+          left: pad.left,
+          right: pad.right + (beside ? full.w * 0.34 : 0),
           height: "auto",
+          width: "auto",
         }}
       >
         {[0, 1, 2].map((i) => {

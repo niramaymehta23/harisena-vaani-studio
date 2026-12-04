@@ -74,12 +74,13 @@ const clearOfButtons = (slots: number[][], vertical: boolean) =>
         return crowded ? [] : [[x, SHORTS_RAIL.y - 0.02]];
       });
 
+// Never look.accent: that is the emphasis colour, and a shape in it competes with the emphasised words.
 const colours = (look: Look) =>
   look.name === "engraving"
-    ? [look.ink, look.accent, look.ink, look.accent3]
+    ? [look.ink, look.accent3, look.soft, look.accent3]
     : look.name === "pixel"
-      ? [look.accent, look.accent3, look.accent2, "#9fd08a"]
-      : [look.accent, look.accent3, look.accent2, look.ink];
+      ? [look.accent3, look.accent2, "#9fd08a", look.accent2]
+      : [look.accent3, look.accent2, look.ink, look.accent3];
 
 // Whether a point (shares of the shape's square, 0 to 1) is inside a kind of shape, for drawing it in pixels.
 const inside = (kind: Kind, x: number, y: number) => {

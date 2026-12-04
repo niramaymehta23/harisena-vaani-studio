@@ -22,6 +22,8 @@ HOME = Path(os.environ.get("STUDIO_HOME") or Path(__file__).resolve().parents[1]
 REMOTION = Path(__file__).resolve().parents[1] / "remotion"
 INBOX = HOME / "inbox"
 TALKS = HOME / "talks"
+OUTBOX = HOME / "outbox"  # finished clips waiting to be handed on; emptied by hand once they have
+SPEAKERS_FILE = HOME / "rules" / "speakers.txt"  # the channel's speakers, one a line; kept out of Git
 
 AUDIO_TYPES = {".m4a", ".mp3", ".wav", ".aac", ".flac", ".ogg", ".opus"}
 VIDEO_TYPES = {".mp4", ".mov", ".mkv", ".webm", ".m4v"}
@@ -118,7 +120,6 @@ PEOPLE_WORDS = (
     "swami",
     "swamiji",
     "guru",
-    "guruhari",
     "god",
     "krishna",
     "arjuna",
@@ -207,6 +208,8 @@ def parse_srt(text: str) -> list[dict]:
             if found:
                 h1, m1, s1, ms1, h2, m2, s2, ms2 = (int(value) for value in found.groups())
                 words = " ".join(" ".join(lines[index + 1 :]).split())
+                # the translation sometimes marks a term in Markdown (*mise en place*); captions show words only
+                words = re.sub(r"\*{1,2}([^*]+?)\*{1,2}", r"\1", words)
                 if words:
                     start = h1 * 3600 + m1 * 60 + s1 + ms1 / 1000
                     cues.append({"start": start, "end": h2 * 3600 + m2 * 60 + s2 + ms2 / 1000, "text": words})
@@ -416,7 +419,7 @@ def caption_pages(
         ):
             # a long silence ends the page, so no caption is up seconds before its words are said; a small word that
             # leans on the next one ("just | an hour") goes over with it. Only a word or two that ends no phrase
-            # ("Sitting", then 3s, "right out in the open, he taught her.") runs on into its clause, as one page
+            # ("Then", then 3s, "out in the rain, she waited.") runs on into its clause, as one page
             kept = lean_back(pages[-1], start)
             pages[-1], carried = pages[-1][:kept], pages[-1][kept:]
             pages.append(carried)
@@ -1057,6 +1060,11 @@ def check_storyboard(
                 errors.append(f"{name}: effect must be one of {', '.join(EFFECTS)}.")
             if not any(scene.get(field) for field in ("hero", "title", "chips", "stamp")):
                 errors.append(f"{name} needs something on it: a hero, a title, chips or a stamp.")
+            if "backdrop" in scene:
+                if scene["backdrop"] not in pictures:
+                    errors.append(f"{name}: its backdrop must be one of the storyboard's pictures.")
+                else:
+                    used.add(scene["backdrop"])
         if kind == "speaker":
             if not clip.get("has_video"):
                 errors.append(f"{name}: this talk has no video, so a speaker scene can't be shown.")
@@ -1094,6 +1102,11 @@ def check_storyboard(
         if len(kinds) > 1:
             mixed = " and ".join(sorted(kinds, reverse=True))
             warnings.append(f"Scene {number} mixes {mixed} in one table; use one kind so the rows match.")
+    if both := sorted(backdrop_names(board) & {n for s in scenes if isinstance(s, dict) for n in drawn_names(s)}):
+        errors.append(
+            f"{', '.join(both)} is drawn as a backdrop and as a sticker. A backdrop is a whole scene, so give the sticker "
+            "a picture of its own."
+        )
     for kind, names in (("picture", pictures), ("motion", moving)):
         for unused in sorted(names - used):
             warnings.append(f"The {kind} {unused!r} isn't used by any scene.")
@@ -1228,6 +1241,29 @@ def still_through_pauses(
     return found
 
 
+def backdrop_names(board: dict) -> set[str]:
+    """The pictures that picture scenes use as their backdrop: drawn full-frame behind the scene, not as stickers."""
+    return {
+        scene["backdrop"]
+        for scene in board.get("scenes") or []
+        if isinstance(scene, dict) and scene.get("type") == "picture" and isinstance(scene.get("backdrop"), str)
+    }
+
+
+SHAPES = {"short": "tall", "long": "wide"}  # a backdrop is made at its clip's own shape
+ASPECTS = {"tall": "9:16", "wide": "16:9"}
+
+
+def picture_files(board: dict, clip_format: str | None) -> list[tuple[str, str, str | None]]:
+    """(the file it is kept as, the picture's name, its shape when it is a backdrop) for each of a storyboard's pictures.
+    A backdrop is kept once per shape, so a Short and a long clip of one look can share its name and words."""
+    backdrops = backdrop_names(board)
+    return [
+        (f"{name}.{SHAPES[clip_format]}", name, SHAPES[clip_format]) if name in backdrops else (name, name, None)
+        for name in picture_specs(board)
+    ]
+
+
 def picture_specs(board: dict) -> dict[str, dict]:
     """The storyboard's pictures as {name: {"description": ..., "complex": why, when marked}}. A plain description is
     an ordinary picture."""
@@ -1240,6 +1276,7 @@ def picture_specs(board: dict) -> dict[str, dict]:
 def _check_pictures(pictures: object) -> tuple[set[str], list[str]]:
     """The storyboard's generated pictures: {name: description}, or {name: {description, complex}} for one that needs
     the Pro model. Returns the valid names and any errors."""
+    person_words = set(PEOPLE_WORDS) | {w for name in known_speakers() for w in re.findall(r"[a-z]+", name.casefold())}
     if pictures is None:
         return set(), []
     if not isinstance(pictures, dict):
@@ -1248,7 +1285,7 @@ def _check_pictures(pictures: object) -> tuple[set[str], list[str]]:
     low, high = PICTURE_DESCRIPTION
     for key, value in pictures.items():
         if not re.fullmatch(KEBAB, key):
-            errors.append(f"Picture name {key!r} must be kebab-case, such as gold-chain.")
+            errors.append(f"Picture name {key!r} must be kebab-case, such as pocket-watch.")
             continue
         text = value
         if isinstance(value, dict):
@@ -1265,7 +1302,7 @@ def _check_pictures(pictures: object) -> tuple[set[str], list[str]]:
         if not isinstance(text, str) or not low <= len(text.strip()) <= high:
             errors.append(f"Picture {key!r} needs a description of {low} to {high} characters.")
             continue
-        people = sorted(set(re.findall(r"[a-z]+", text.casefold())) & set(PEOPLE_WORDS))
+        people = sorted(set(re.findall(r"[a-z]+", text.casefold())) & person_words)
         if people:
             errors.append(
                 f"Picture {key!r} would show a person ({', '.join(people)}). Generated pictures show objects and places "
@@ -1378,6 +1415,8 @@ def write_whole(path: Path, data: bytes) -> None:
 
 def cmd_new(args) -> None:
     """Move the files in the inbox into a new talk folder, named after the YouTube title."""
+    about: dict = {}
+    set_about(about, args.link, args.speaker, args.label)  # checked before anything moves
     files = [p for p in INBOX.iterdir() if p.is_file() and not p.name.startswith(".")] if INBOX.exists() else []
     subtitles = [p for p in files if p.suffix.lower() == ".srt"]
     if len(subtitles) != 1:
@@ -1407,7 +1446,7 @@ def cmd_new(args) -> None:
         suffix += 1
     source = folder / "source"
     source.mkdir(parents=True)
-    record = {"title": title, "duration": cues[-1]["end"], "warnings": []}
+    record = {"title": title, "duration": cues[-1]["end"], "warnings": [], **about}
     moves = [("srt", srt, ".srt")]
     moves += [("summary", summaries[0], ".summary.md")] if summaries else []
     moves += [("audio", audios[0], audios[0].suffix.lower())] if audios else []
@@ -1643,7 +1682,12 @@ def write_props(folder: Path, target: Path, clip: dict, board: dict) -> Path:
         "motions": {name: read_motion(files[name]) for name in sorted(set(board.get("motions") or []))},
         "joins": clip.get("joins") or [],
     }
-    missing = [n for n in props["pictures"] if not (target / "public" / "pictures" / f"{n}.png").exists()]
+    backdrops = backdrop_names(board)
+    missing = [
+        n
+        for n in props["pictures"]
+        if not (target / "public" / "pictures" / f"{n}.{'jpg' if n in backdrops else 'png'}").exists()
+    ]
     if missing:
         raise StudioError(f"Pictures not made yet: {', '.join(missing)}. Run the pictures command first.")
     path = target / "props.json"
@@ -1721,6 +1765,103 @@ def _sentence_pages(scene: dict, pages: list[dict], near: list[int]) -> set[int]
     }
 
 
+CLAUSE_ENDS = (",", ";", ":", ".", "!", "?", "—", "–", "…")
+
+
+def _phrases(scene: dict) -> list[tuple[list[str], set[tuple[int, int]], float]]:
+    """Each phrase a graphic shows: its words, where its clauses lie among them, and when it is up (a timed row,
+    item, line or chip from its `at`)."""
+    up = scene["from"]
+    phrases = [(scene.get(field), up) for field in ("headline", "text", "title", "sub", "kicker", "stamp")]
+    phrases += [(row.get(side), row.get("at", up)) for row in scene.get("rows") or [] for side in ("left", "right")]
+    phrases += [
+        (item.get("text"), item.get("at", up))
+        for field in ("items", "lines", "chips")
+        for item in scene.get(field) or []
+        if isinstance(item, dict)
+    ]
+    found = []
+    for text, at in phrases:
+        if not text:
+            continue
+        words, clauses = [], set()
+        for clause in re.split("[" + "".join(CLAUSE_ENDS) + "]", str(text)):
+            tokens = caption_tokens(clause)
+            if tokens:
+                clauses.add((len(words), len(words) + len(tokens)))
+                words += tokens
+        found.append((words, clauses, at))
+    return found
+
+
+def _repeats(said: list[str], shown: list[str], clauses: set[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The runs of a caption's words, as (first, end), that repeat a phrase on the graphic word for word: two words
+    that both carry meaning ("silver watch"), or a whole clause of three words or more with one that does ("I am
+    here,"). A few words shared inside a different sentence ("the one who") and small pairs ("and stories") aren't."""
+    runs = []
+    for first in range(len(said)):
+        for start in range(len(shown)):
+            size = 0
+            while first + size < len(said) and start + size < len(shown) and said[first + size] == shown[start + size]:
+                size += 1
+            if sum(_meaningful(word) for word in said[first : first + size]) >= 2:
+                runs.append((first, first + size))
+                continue
+            runs += [
+                (first + begin - start, first + end - start)
+                for begin, end in clauses
+                if start <= begin
+                and end <= start + size
+                and end - begin >= 3
+                and any(_meaningful(word) for word in shown[begin:end])
+            ]
+    return runs
+
+
+def _emphasis_repeats(said: list[str], scene: dict) -> list[tuple[int, int]]:
+    """The runs of a caption's words that say one of the graphic's emphasised phrases ("shortfall")."""
+    runs = []
+    for phrase in scene.get("emphasis") or []:
+        words = caption_tokens(str(phrase))
+        if words and any(_meaningful(word) for word in words):
+            runs += [
+                (i, i + len(words)) for i in range(len(said) - len(words) + 1) if said[i : i + len(words)] == words
+            ]
+    return runs
+
+
+def _repeated_clauses(scene: dict, page: dict, spoken: list[dict] | None) -> list[tuple[float, float]]:
+    """When, within the page, its clauses that repeat the graphic's words are said: a caption reading "and you are
+    mine. I have taken full responsibility" under a card saying "and you are mine" drops its first clause only. With
+    no word times the whole page is such a clause."""
+    if not spoken:
+        said = caption_tokens(page["text"])
+        found = _emphasis_repeats(said, scene) or any(_repeats(said, *phrase[:2]) for phrase in _phrases(scene))
+        return [(page["from"], page["to"])] if found else []
+    said, owner = [], []
+    for index, word in enumerate(spoken):
+        for token in caption_tokens(str(word["text"])):
+            said.append(token)
+            owner.append(index)
+    runs = [(run, scene["from"]) for run in _emphasis_repeats(said, scene)]
+    runs += [(run, up) for shown, clauses, up in _phrases(scene) for run in _repeats(said, shown, clauses)]
+
+    def ends_clause(index: int) -> bool:
+        return str(spoken[index]["text"]).rstrip("\"'”’)").endswith(CLAUSE_ENDS)
+
+    spans = []
+    for (first, end), up in runs:
+        start, last = owner[first], owner[end - 1]
+        while start > 0 and not ends_clause(start - 1):
+            start -= 1
+        while last < len(spoken) - 1 and not ends_clause(last):
+            last += 1
+        begin = page["from"] if start == 0 else spoken[start]["at"]
+        finish = page["to"] if last == len(spoken) - 1 else spoken[last + 1]["at"]
+        spans.append((max(begin, up), finish))
+    return spans
+
+
 def _said_between(words: list[dict], begin: float, end: float) -> str:
     """The words said from begin until end, with a quote mark dropped when its partner is outside the piece."""
     text = " ".join(str(w["text"]) for w in words if begin - 0.01 <= w["at"] < end)
@@ -1734,10 +1875,12 @@ def _said_between(words: list[dict], begin: float, end: float) -> str:
 def shown_captions(scenes: list[dict], pages: list[dict], words: list[dict] | None = None) -> list[dict]:
     """The caption pages as they show under the storyboard's graphics. A caption steps aside while the graphic on
     screen shows the same words: when most of the caption is on the graphic, when the caption says the graphic's big
-    words (on one page or over several), or when a chip that is up says what the caption says. Never during a speaker
-    scene, and always during a scene set to show no captions. What is left of a page beside such a graphic shows only
-    if it lasts long enough to read, so nothing flashes up for half a second, and, given the clip's word times, it
-    shows only the words said while it is up ("Then the girl said," and then the card with her words)."""
+    words (on one page or over several), or when a chip that is up says what the caption says. A clause of a caption
+    that repeats a phrase of the graphic word for word, or its emphasised words, steps aside on its own, and the rest
+    of the page shows. Never during a speaker scene, and always during a scene set to show no captions. What is left
+    of a page beside such a graphic shows only if it lasts long enough to read, so nothing flashes up for half a
+    second, and, given the clip's word times, it shows only the words said while it is up ("Then the coach said," and
+    then the card with his words)."""
     graphics = [s for s in scenes if s.get("type") != "speaker"]
     near = {
         id(scene): [i for i, p in enumerate(pages) if p["from"] < scene["to"] and p["to"] > scene["from"]]
@@ -1747,6 +1890,7 @@ def shown_captions(scenes: list[dict], pages: list[dict], words: list[dict] | No
     pieces = []
     for index, page in enumerate(pages):
         said = caption_tokens(page["text"])
+        spoken = [w for w in words if page["from"] - 0.01 <= w["at"] < page["to"]] if words else None
         hidden: list[tuple[float, float]] = []
         for scene in graphics:
             low, high = max(page["from"], scene["from"]), min(page["to"], scene["to"])
@@ -1769,6 +1913,9 @@ def shown_captions(scenes: list[dict], pages: list[dict], words: list[dict] | No
                 up = max(low, item.get("at", low))
                 if up < high and _says(said, str(item.get("text") or "")):
                     hidden.append((up, high))
+            for begin, finish in _repeated_clauses(scene, page, spoken):
+                if max(low, begin) < min(high, finish):
+                    hidden.append((max(low, begin), min(high, finish)))
         at, visible = page["from"], []
         for low, high in sorted(hidden):
             if low > at:
@@ -1791,9 +1938,41 @@ def shown_captions(scenes: list[dict], pages: list[dict], words: list[dict] | No
 def remotion(command: list[str]) -> None:
     if not (REMOTION / "node_modules").exists():
         raise StudioError(f"Remotion isn't installed. Run: cd {REMOTION} && npm install")
-    result = subprocess.run(["npx", "--no-install", "remotion", *command], cwd=REMOTION)
+    try:
+        result = subprocess.run(["npx", "--no-install", "remotion", *command], cwd=REMOTION)
+    finally:
+        close_leftover_chrome()
     if result.returncode:
         raise StudioError("Remotion stopped with an error (see above).")
+
+
+def leftover_chrome(ps_output: str, chrome_dir: str) -> list[int]:
+    """The main Chrome processes a finished Remotion run left behind, from `ps -Ao pid=,ppid=,command=` output.
+
+    Each `remotion still` or `render` starts its own Chrome for Testing and leaves it running when it exits (seen with
+    4.0.541): the browser is handed to launchd (parent 1), in a process group of its own. A Chrome still in use has its
+    node process as parent, so only those with parent 1 are taken. Stopping the main browser (the one with a
+    `--user-data-dir`) takes its renderer, GPU and crash-handler processes with it.
+    """
+    found = []
+    for line in ps_output.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[1] == "1" and chrome_dir in parts[2] and "--user-data-dir=" in parts[2]:
+            if "--type=" not in parts[2]:
+                found.append(int(parts[0]))
+    return found
+
+
+def close_leftover_chrome() -> None:
+    """Stop the Chrome for Testing processes this studio's Remotion runs left behind, so they don't pile up."""
+    import signal
+
+    listing = subprocess.run(["ps", "-Ao", "pid=,ppid=,command="], capture_output=True, text=True)
+    for pid in leftover_chrome(listing.stdout, str(REMOTION / "node_modules" / ".remotion" / "chrome-for-testing")):
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
 
 
 GRAPHIC_LEAD_SECONDS = 0.15  # a graphic appears this much before its first word, as he starts to say it
@@ -2007,7 +2186,16 @@ def image_models(key: str) -> dict[str, str | None]:
     return {"cheap": cheap, "pro": next((m for m in PRO_IMAGE_MODELS if m in usable), None)}
 
 
-def picture_prompt(description: str, style: str) -> str:
+def picture_prompt(description: str, style: str, shape: str | None = None) -> str:
+    if shape:
+        return (
+            f"{description.strip().rstrip('.')}. Drawn as {PICTURE_STYLES[style]}. Make it a full-frame background scene "
+            f"for a {'tall 9:16' if shape == 'tall' else 'wide 16:9'} video, painted edge to edge with no border or frame. "
+            "Keep it light, airy and soft: pale, low-contrast colours, so dark words read clearly over it. Leave the "
+            "middle open and calm (plain sky, wall or floor), because an object and a title are placed over it; put the "
+            "detail toward the sides and the lower part. No text, letters or numbers, no people, no animals, no hands, "
+            "no faces."
+        )
     return (
         f"{description.strip().rstrip('.')}. Drawn as {PICTURE_STYLES[style]}. "
         "Make it a single die-cut sticker: the object alone, whole and centred, filling most of the square, with a thick "
@@ -2015,6 +2203,15 @@ def picture_prompt(description: str, style: str) -> str:
         "with nothing else on it. No text, letters or numbers, no people, no hands, no faces, no frame, no shadow on the "
         "background."
     )
+
+
+def fit_backdrop(raw: bytes, size: tuple[int, int]):
+    """A backdrop at exactly the frame's size, cropped from the middle where the model's shape is a little off."""
+    import io
+
+    from PIL import Image, ImageOps
+
+    return ImageOps.fit(Image.open(io.BytesIO(raw)).convert("RGB"), size, Image.LANCZOS)
 
 
 def key_out(raw: bytes):
@@ -2089,15 +2286,18 @@ def _main_parts(solid):
     return big
 
 
-def generate_picture(description: str, style: str, key: str, model: str) -> bytes:
+def generate_picture(description: str, style: str, key: str, model: str, shape: str | None = None) -> bytes:
     import base64
 
     reply = _gemini(
         f"models/{model}:generateContent",
         key,
         {
-            "contents": [{"parts": [{"text": picture_prompt(description, style)}]}],
-            "generationConfig": {"responseModalities": ["IMAGE"], "imageConfig": {"aspectRatio": "1:1"}},
+            "contents": [{"parts": [{"text": picture_prompt(description, style, shape)}]}],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "imageConfig": {"aspectRatio": ASPECTS[shape] if shape else "1:1"},
+            },
         },
     )
     for candidate in reply.get("candidates") or []:
@@ -2124,7 +2324,7 @@ def picture_uses(board: dict, captions: list[dict]) -> dict[str, list[str]]:
     return uses
 
 
-def picture_sheet(board: dict, captions: list[dict], folder: Path, output: Path) -> None:
+def picture_sheet(board: dict, captions: list[dict], folder: Path, output: Path, clip_format: str | None) -> None:
     """Every picture of a clip on its look's background, with its description, where it appears and what is said
     there, so the user can judge each one in context."""
     import textwrap
@@ -2137,8 +2337,11 @@ def picture_sheet(board: dict, captions: list[dict], folder: Path, output: Path)
     ink, soft = "#2a2218", "#6b5f4e"
     title, body = ImageFont.load_default(size=34), ImageFont.load_default(size=23)
     rows = []
+    files = {name: (file, shape) for file, name, shape in picture_files(board, clip_format)}
     for name, spec in picture_specs(board).items():
         lines = textwrap.wrap(spec["description"], 80) + [""]
+        if files[name][1]:
+            lines.insert(0, "(backdrop)")
         uses[name] = [
             u.replace("\u2014", " - ").replace("\u2013", " - ") for u in uses[name]
         ]  # the sheet's font has no dashes
@@ -2149,7 +2352,9 @@ def picture_sheet(board: dict, captions: list[dict], folder: Path, output: Path)
     draw = ImageDraw.Draw(sheet)
     y = pad
     for name, lines, height in rows:
-        picture = Image.open(folder / f"{name}.png").resize((cell - 2 * pad, cell - 2 * pad))
+        file, shape = files[name]
+        picture = Image.open(folder / f"{file}.{'jpg' if shape else 'png'}").convert("RGBA")
+        picture.thumbnail((cell - 2 * pad, cell - 2 * pad))
         sheet.paste(picture, (pad, y), picture)
         draw.text((cell + pad, y + 6), name, fill=ink, font=title)
         for i, line in enumerate(lines):
@@ -2170,12 +2375,12 @@ def make_picture(
     """One picture: (its bytes, the model that made it, why it needed Pro). The cheap model gets two tries; only its
     coming back with no picture at all moves this picture to Pro, and only while the run has `fallbacks` left. A network
     or quota error stops the run instead."""
-    description, failure = spec["description"], None
+    description, failure, shape = spec["description"], None, spec.get("shape")
     if pro:
-        return generate_picture(description, style, key, models["pro"]), models["pro"], spec.get("complex") or ""
+        return generate_picture(description, style, key, models["pro"], shape), models["pro"], spec.get("complex") or ""
     for _try in range(2):
         try:
-            return generate_picture(description, style, key, models["cheap"]), models["cheap"], ""
+            return generate_picture(description, style, key, models["cheap"], shape), models["cheap"], ""
         except NoPicture as error:
             failure = error
     if not models["pro"]:
@@ -2185,7 +2390,7 @@ def make_picture(
             f"{models['cheap']} has returned no picture for more than {PRO_FALLBACKS} pictures in this run, so it may be "
             f"down. Last one: {failure} Try again later; pictures already made are kept."
         )
-    return generate_picture(description, style, key, models["pro"]), models["pro"], f"cheap model: {failure}"
+    return generate_picture(description, style, key, models["pro"], shape), models["pro"], f"cheap model: {failure}"
 
 
 def log_picture(folder: Path, *parts: str) -> None:
@@ -2236,14 +2441,15 @@ def plan_pictures(folder: Path, boards: list, redo: set[str], pro: set[str], why
             f"{'; '.join(twice)}. Use the same words in each, or another name."
         )
     jobs = {}
-    for _number, _target, _clip, board, _warnings in boards:
-        style = board["style"]
-        for name, spec in picture_specs(board).items():
+    for _number, _target, clip, board, _warnings in boards:
+        style, specs = board["style"], picture_specs(board)
+        for file, name, shape in picture_files(board, clip.get("format")):
+            spec = {**specs[name], "shape": shape} if shape else specs[name]
             store = folder / "pictures" / style
-            note = store / f"{name}.json"
+            note = store / f"{file}.json"
             known = read_json(note) if note.exists() else {}
-            same = known.get("prompt") == picture_prompt(spec["description"], style)
-            made = same and (store / f"{name}.raw.png").exists()
+            same = known.get("prompt") == picture_prompt(spec["description"], style, shape)
+            made = same and (store / f"{file}.raw.png").exists()
             by_pro = made and known.get("model") in PRO_IMAGE_MODELS
             if name in pro and spec.get("complex"):
                 raise StudioError(f"{name} is marked complex, so Pro makes it. Use --redo to make it again.")
@@ -2254,9 +2460,9 @@ def plan_pictures(folder: Path, boards: list, redo: set[str], pro: set[str], why
                 )
             straight = name in pro or bool(spec.get("complex"))
             if name in redo or not made or (straight and not by_pro):
-                before = jobs.get((style, name))  # two clips share it: the one marked complex says why
+                before = jobs.get((style, file))  # two clips share it: the one marked complex says why
                 if before is None or (straight and not before[0]):
-                    jobs[style, name] = (straight, spec)
+                    jobs[style, file] = (straight, spec)
     return jobs
 
 
@@ -2285,8 +2491,8 @@ def cmd_pictures(args) -> None:
     done: list[tuple[str, str]] = []  # (model, name) of each picture made, for the summary
     moved = 0  # pictures moved to Pro because the cheap model returned none
     try:
-        for number, target, _clip, board, _warnings in boards:
-            style, wanted = board["style"], picture_specs(board)
+        for number, target, clip, board, _warnings in boards:
+            style, wanted = board["style"], picture_files(board, clip.get("format"))
             if not wanted:
                 print(f"Clip {number}: the storyboard asks for no pictures.")
                 continue
@@ -2294,29 +2500,32 @@ def cmd_pictures(args) -> None:
             store.mkdir(parents=True, exist_ok=True)
             public = target / "public" / "pictures"
             public.mkdir(parents=True, exist_ok=True)
-            for name in wanted:
-                straight, spec = jobs.pop((style, name), (None, None))  # a picture two clips share is made once
+            for file, name, shape in wanted:
+                straight, spec = jobs.pop((style, file), (None, None))  # a picture two clips share is made once
                 if spec:
-                    print(f"  {name}: making")
-                    again = (store / f"{name}.json").exists()
+                    print(f"  {file}: making")
+                    again = (store / f"{file}.json").exists()
                     image, model, reason = make_picture(
                         spec, style, key, models, pro=straight, fallbacks=PRO_FALLBACKS - moved
                     )
                     done.append((model, name))
                     moved += model in PRO_IMAGE_MODELS and not straight
                     why = "; ".join(part for part in (reason, args.why if again else None) if part)
-                    log_picture(folder, f"clip {number}", style, name, "redo" if again else "new", model, why)
-                    prompt = picture_prompt(spec["description"], style)
-                    keep_picture(store, name, image, prompt, model, cheap_tried=not straight)
-                    print(f"  {name}: made with {model}" + (f" ({why})" if why else ""))
+                    log_picture(folder, f"clip {number}", style, file, "redo" if again else "new", model, why)
+                    prompt = picture_prompt(spec["description"], style, shape)
+                    keep_picture(store, file, image, prompt, model, cheap_tried=not straight)
+                    print(f"  {file}: made with {model}" + (f" ({why})" if why else ""))
                 else:
-                    print(f"  {name}: already made")
-                png = store / f"{name}.png"
-                # cutting out is free, so redo it every time
-                key_out((store / f"{name}.raw.png").read_bytes()).save(png)
-                shutil.copyfile(png, public / f"{name}.png")
+                    print(f"  {file}: already made")
+                raw = (store / f"{file}.raw.png").read_bytes()
+                if shape:  # a backdrop fills the frame as it is
+                    fit_backdrop(raw, SIZES[clip["format"]]).save(store / f"{file}.jpg", quality=92)
+                    shutil.copyfile(store / f"{file}.jpg", public / f"{name}.jpg")
+                else:  # cutting out is free, so redo it every time
+                    key_out(raw).save(store / f"{file}.png")
+                    shutil.copyfile(store / f"{file}.png", public / f"{name}.png")
             sheet = target / "pictures.jpg"
-            picture_sheet(board, read_json(target / "captions.json"), store, sheet)
+            picture_sheet(board, read_json(target / "captions.json"), store, sheet, clip.get("format"))
             print(f"Clip {number}: look at {sheet}")
     finally:
         for model in sorted({model for model, _name in done}):
@@ -2346,6 +2555,124 @@ def cmd_render(args) -> None:
         (target / "post.md").write_text(render_post(board["post"], clip), encoding="utf-8")
         size = output.stat().st_size / 1024**2
         print(f"Clip {number}: {output} ({fmt(clip['duration'])}, {size:.0f} MB)")
+
+
+YOUTUBE_SECTIONS = ("YouTube title", "YouTube description", "YouTube tags")
+
+
+def full_video_youtube(summary_text: str, title: str) -> str | None:
+    """The YouTube parts of a talk's summary (title, description, tags), for uploading the whole talk."""
+    sections = re.split(r"^(?=## )", summary_text, flags=re.MULTILINE)
+    kept = [part.strip() for part in sections if part.startswith(tuple(f"## {name}" for name in YOUTUBE_SECTIONS))]
+    return f"# {title}: the full video\n\n" + "\n\n".join(kept) + "\n" if kept else None
+
+
+def copy_whole(source: Path, target: Path) -> None:
+    """Copy all at once, so the outbox never shows half a video while it is being dragged away."""
+    part = target.with_name(target.name + ".part")
+    shutil.copyfile(source, part)
+    part.replace(target)
+
+
+HAND_WRITTEN_YOUTUBE = "full video youtube (hand-written).md"
+YOUTUBE_LINK = r"https://(www\.)?(youtube\.com/watch\?v=|youtu\.be/)[\w-]{11}"
+
+
+def known_speakers() -> list[str]:
+    """The names rules/speakers.txt allows, spelled as the channel spells them. With no list, any name will do."""
+    if not SPEAKERS_FILE.exists():
+        return []
+    lines = (line.strip() for line in SPEAKERS_FILE.read_text(encoding="utf-8").splitlines())
+    return [line for line in lines if line and not line.startswith("#")]
+
+
+def set_about(record: dict, link: str | None, speaker: str | None, label: str | None) -> None:
+    """Note where a talk came from, so every clip can be traced: the original video's link, who speaks, a short name."""
+    if link is not None:
+        if not re.fullmatch(YOUTUBE_LINK + r"([&?][\w=&-]*)?", link):
+            raise StudioError(f"{link!r} isn't a YouTube video link.")
+        record["link"] = link
+    if speaker is not None:
+        speakers = known_speakers()
+        if speakers and speaker not in speakers:
+            raise StudioError(f"The speaker is one of: {', '.join(speakers)} (rules/speakers.txt)")
+        if not speaker.strip():
+            raise StudioError("The speaker can't be empty.")
+        record["speaker"] = speaker.strip()
+    if label is not None:
+        if not label.strip():
+            raise StudioError("The label can't be empty.")
+        record["label"] = label.strip()
+
+
+def outbox_name(record: dict, folder: Path) -> str:
+    """The talk's folder in the outbox: its short name first ("Guest - 2019 Lecture"), then the studio's title."""
+    title = record.get("title") or folder.name
+    return safe_name(f"{record['label']} ({title})", limit=140) if record.get("label") else folder.name
+
+
+def about_text(record: dict) -> str:
+    lines = [f"Talk: {record.get('title', '')}"]
+    lines += [f"Speaker: {record['speaker']}"] if record.get("speaker") else []
+    lines += [f"Original video: {record['link']}"] if record.get("link") else []
+    return "\n".join(lines) + "\n"
+
+
+def cmd_about(args) -> None:
+    """Note a talk's original YouTube link, its speaker and a short name it is known by."""
+    folder = talk_folder(args.talk)
+    record = read_json(folder / "talk.json")
+    set_about(record, args.link, args.speaker, args.label)
+    write_json(folder / "talk.json", record)
+    print(about_text(record) + f"Outbox folder: {outbox_name(record, folder)}")
+
+
+def cmd_deliver(args) -> None:
+    """Copy checked clips, with their post, the talk's SRT and its full-video YouTube text, into outbox/ to hand on."""
+    folder = talk_folder(args.talk)
+    record = read_json(folder / "talk.json")
+    missing = [key for key in ("link", "speaker", "label") if not record.get(key)]
+    if missing:
+        raise StudioError(f"Note the talk's {', '.join(missing)} first, so its clips can be traced: run about.")
+    targets = sorted((folder / "clips").glob("*/"))
+    if args.numbers:
+        targets = [clip_folder(folder, number) for number in args.numbers]
+    box = OUTBOX / outbox_name(record, folder)
+    sent = []
+    for target in targets:
+        videos = sorted(target.glob("*.mp4"))
+        if not (videos and (target / "post.md").exists()):
+            if args.numbers:
+                raise StudioError(f"{target.name} has no finished video and post.md yet. Render and check it first.")
+            continue
+        if len(videos) > 1:
+            raise StudioError(f"{target.name} has more than one video: {', '.join(v.name for v in videos)}")
+        box.mkdir(parents=True, exist_ok=True)
+        name = f"{target.name.split('-', 1)[0]} - {videos[0].stem}"
+        copy_whole(videos[0], box / f"{name}.mp4")
+        copy_whole(target / "post.md", box / f"{name}.post.md")
+        sent.append(name)
+    if not sent:
+        raise StudioError(f"{folder.name} has no finished clips to deliver.")
+    if not record.get("delivered_talk"):  # the whole talk's files go once; whoever receives them keeps them
+        name = safe_name(record.get("title") or folder.name)
+        write_whole(box / "Original video.txt", about_text(record).encode("utf-8"))
+        copy_whole(folder / record["srt"], box / f"{name}.srt")
+        summary = folder / record["summary"] if record.get("summary") else None
+        title = record.get("title") or folder.name
+        written = folder / "source" / HAND_WRITTEN_YOUTUBE  # the user's own text wins over the summary's
+        if written.exists():
+            text = written.read_text(encoding="utf-8")
+        else:
+            text = full_video_youtube(summary.read_text(encoding="utf-8"), title) if summary else None
+        if text:
+            write_whole(box / f"{name} - full video YouTube.md", text.encode("utf-8"))
+        else:
+            print("Warning: the talk's summary has no YouTube title or description, so the full video has none.")
+        record["delivered_talk"] = True
+        write_json(folder / "talk.json", record)
+        sent.append("the full talk's SRT" + (" and YouTube text" if text else ""))
+    print(f"In {box}:\n  " + "\n  ".join(sent))
 
 
 def verify_video(path: Path, clip: dict) -> list[str]:
@@ -2404,7 +2731,15 @@ def main(argv: list[str] | None = None) -> int:
             command.add_argument("talk", help="The talk's folder name")
         return command
 
-    add("new", cmd_new, talk=False).add_argument("--title", help="The title, if there is no summary to take it from")
+    def about_options(command, required: bool) -> None:
+        command.add_argument("--link", required=required, help="The original talk's YouTube link")
+        command.add_argument("--speaker", required=required, help="Who gives the talk (rules/speakers.txt lists them)")
+        command.add_argument("--label", required=required, help='A short name it is known by, "Guest - 2019 Lecture"')
+
+    new = add("new", cmd_new, talk=False)
+    new.add_argument("--title", help="The title, if there is no summary to take it from")
+    about_options(new, required=True)
+    about_options(add("about", cmd_about), required=False)
     add("check", cmd_check)
     add("prepare", cmd_prepare).add_argument("numbers", type=int, nargs="+")
     add("storyboard", cmd_storyboard).add_argument("numbers", type=int, nargs="+")
@@ -2426,6 +2761,7 @@ def main(argv: list[str] | None = None) -> int:
     pictures.add_argument("--why", help="What was wrong with the ones being made again, for the pictures log")
     add("preview", cmd_preview).add_argument("number", type=int)
     add("render", cmd_render).add_argument("numbers", type=int, nargs="+")
+    add("deliver", cmd_deliver).add_argument("numbers", type=int, nargs="*", help="Default: every finished clip")
     add("status", cmd_status, talk=False)
     args = parser.parse_args(argv)
     try:

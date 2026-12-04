@@ -8,7 +8,8 @@ recipe below change. This Mac's remotion/src goes up with every clip, so a rende
 render uses the same flags as `studio.py render`, one Chrome tab at a time, and the video is checked the same way.
 
 The Daytona CLI does the work with its saved login (`daytona login`); no key is kept in any file. Each sandbox is
-deleted when its clip is done, and Daytona deletes any this tool loses track of after a few hours.
+deleted when its clip is done, or straight away if Daytona fails partway through making it, and Daytona deletes any
+this tool loses track of after a few hours.
 
     python3 tools/daytona_render.py "talks/<talk>/clips/03-<name>" "talks/<talk>/clips/05-<name>"
     python3 tools/daytona_render.py <clip folder> --output ~/Desktop/test.mp4
@@ -26,6 +27,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -161,19 +163,100 @@ def send(sandbox: str, folder: Path) -> None:
             raise StudioError(f"Sending the clip failed: {errors.read().decode(errors='replace').strip()[-400:]}")
 
 
+FETCH_TRIES = 5  # a long clip's video is 500 MB, and Daytona's SSH has reset partway through one (2 Dec 2026)
+
+
 def fetch(sandbox: str, remote: str, output: Path) -> None:
-    """Copy a file out of the sandbox over SSH, and only keep it if every byte arrived."""
+    """Copy a file out of the sandbox over SSH, and only keep it if every byte arrived.
+
+    A dropped connection doesn't lose the render: the next try carries on from the last byte that arrived.
+    """
     size = int(daytona(["sandbox", "ssh", sandbox, f"stat -c %s {remote}"]).strip())
     partial = output.with_name(output.name + ".part")
-    with open(partial, "wb") as out:
-        result = subprocess.run(
-            ["daytona", "sandbox", "ssh", sandbox, f"cat {remote}"], stdout=out, stderr=subprocess.PIPE
-        )
-    got = partial.stat().st_size
-    if result.returncode or got != size:
+    partial.unlink(missing_ok=True)
+    got, said = 0, ""
+    for attempt in range(FETCH_TRIES):
+        if attempt:
+            time.sleep(5)
+        with open(partial, "ab") as out:
+            result = subprocess.run(
+                ["daytona", "sandbox", "ssh", sandbox, f"tail -c +{got + 1} {remote}"],
+                stdout=out,
+                stderr=subprocess.PIPE,
+            )
+        got, said = partial.stat().st_size, result.stderr.decode()[-300:]
+        if got >= size:
+            break
+    if got != size:
         partial.unlink()
-        raise StudioError(f"Fetching the video stopped at {got} of {size} bytes: {result.stderr.decode()[-300:]}")
+        raise StudioError(f"Fetching the video stopped at {got} of {size} bytes after {FETCH_TRIES} tries: {said}")
     partial.replace(output)
+
+
+SANDBOX_ID = re.compile(r"\bsbx_[A-Za-z0-9]+(?:-[a-z0-9]+)*")  # as Daytona prints them: sbx_Uxx...-us-east-ash-1
+
+
+def delete(sandbox: str) -> bool:
+    """Ask Daytona to delete one sandbox this tool made, by its id. Whether it took the request."""
+    gone = subprocess.run(["daytona", "sandbox", "delete", sandbox, "--yes", "--no-wait"], capture_output=True)
+    return gone.returncode == 0
+
+
+def made_by(tag: str, said: str) -> tuple[list[str], bool]:
+    """The sandboxes a failed create left behind: any its output names, and any listed with its own label (the
+    `render=` tag no other sandbox carries). Also whether Daytona could be asked for the list at all."""
+    found = dict.fromkeys(SANDBOX_ID.findall(said))
+    key, value = tag.split("=", 1)
+    listed = False
+    for attempt in range(2):  # a sandbox made a moment ago can be missing from the list the first time
+        if attempt:
+            time.sleep(10)
+        result = subprocess.run(["daytona", "sandbox", "list", "--all", "-o", "json"], capture_output=True, text=True)
+        try:
+            items = json.loads(result.stdout)["items"] if result.returncode == 0 else None
+        except (ValueError, KeyError, TypeError):
+            items = None
+        if items is None:
+            continue
+        listed = True
+        for item in items:
+            if isinstance(item, dict) and (item.get("labels") or {}).get(key) == value and item.get("id"):
+                found[item["id"]] = None
+        if found:
+            break
+    return list(found), listed
+
+
+def create(image: str) -> str:
+    """Make a sandbox for one clip and return its id.
+
+    The CLI can fail after Daytona has made the sandbox: the request straight after has timed out, or answered 401, and
+    the sandbox sat "pending" until it was deleted by hand (2 Dec 2026). So a failed create deletes the sandbox it made
+    before giving up. It finds it by the id the error names, or by a label only this sandbox carries, never any other.
+    """
+    tag = f"render={uuid.uuid4().hex}"
+    said = ""
+    try:
+        said = daytona(
+            ["sandbox", "create", "--image", image, "--region", REGION, *SIZE, "--yes"]
+            + ["--lifecycle-timeout", LIFETIME, "--on-lifecycle-timeout", "delete"]
+            + ["--label", "purpose=harisena-render", "--label", tag]
+        )
+        return json.loads(said)["id"]
+    except (StudioError, ValueError, KeyError, TypeError) as error:
+        left, listed = made_by(tag, f"{said}\n{error}")
+        kept = [sandbox for sandbox in left if not delete(sandbox)]
+        notes = [f"Deleted the sandbox it made ({sandbox})." for sandbox in left if sandbox not in kept]
+        notes += [
+            f"Couldn't delete sandbox {sandbox}; Daytona will within {LIFETIME}, or: daytona sandbox delete {sandbox}"
+            for sandbox in kept
+        ]
+        if not left and not listed:
+            notes.append(
+                f"Couldn't check for a sandbox it may have made (label {tag}): look with daytona sandbox list."
+            )
+        first = str(error) if isinstance(error, StudioError) else f"sandbox create gave no id: {error}"
+        raise StudioError(" ".join([first, *notes])) from error
 
 
 def render(folder: Path, output: Path, image: str) -> Path:
@@ -189,11 +272,7 @@ def render(folder: Path, output: Path, image: str) -> Path:
         seconds, clock = time.monotonic() - clock, time.monotonic()
         return f"{seconds:.0f}s" if seconds < 60 else fmt(seconds)
 
-    created = daytona(
-        ["sandbox", "create", "--image", image, "--region", REGION, *SIZE, "--yes"]
-        + ["--lifecycle-timeout", LIFETIME, "--on-lifecycle-timeout", "delete", "--label", "purpose=harisena-render"]
-    )
-    sandbox = json.loads(created)["id"]
+    sandbox = create(image)
     try:
         say(f"Sandbox ready in {lap()}. Sending the clip ...")
         send(sandbox, folder)
@@ -212,8 +291,7 @@ def render(folder: Path, output: Path, image: str) -> Path:
         fetch(sandbox, f"{WORK}/out.mp4", output)
         say(f"Fetched in {lap()}.")
     finally:  # only ever the sandbox made above, by its id
-        gone = subprocess.run(["daytona", "sandbox", "delete", sandbox, "--yes", "--no-wait"], capture_output=True)
-        if gone.returncode:
+        if not delete(sandbox):
             say(
                 f"Couldn't delete sandbox {sandbox}; Daytona will within {LIFETIME}, or: daytona sandbox delete {sandbox}"
             )

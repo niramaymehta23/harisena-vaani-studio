@@ -7,7 +7,7 @@ import {
 } from "remotion";
 import { type BeatProps, clamp, Grain, OUT, rand, useChange } from "./drawing";
 import { MANNERS } from "./manners";
-import { useLook } from "./theme";
+import { frameGeometry, useLook } from "./theme";
 
 // A torn edge: a jagged line across the frame at height y, for paper sheets.
 const tornPath = (
@@ -171,7 +171,70 @@ const Guilloche: React.FC<{ y: number; band: number; phase: number }> = ({
   );
 };
 
-const Engraving: React.FC<BeatProps> = ({ beat, beatFrame }) => {
+// A guilloché rosette, as engraved on a banknote: rings of fine waves, each ring a few strands woven at offset phases.
+// It sits faintly behind a card, centred on the graphic's open area, so a card is not a lone block of type on blank
+// paper. Its middle fades out under the words.
+const Rosette: React.FC<{ cx: number; cy: number; r: number; turn: number; shown: number }> = ({
+  cx,
+  cy,
+  r,
+  turn,
+  shown,
+}) => {
+  const look = useLook();
+  const { width, height } = useVideoConfig();
+  const unit = Math.min(width, height) / 1080;
+  // fine waves woven from many strands read as engraved lace; a few coarse waves read as zigzags
+  const rings = [
+    { at: 0.46, amp: 0.05, waves: 40 },
+    { at: 0.66, amp: 0.055, waves: 56 },
+    { at: 0.86, amp: 0.04, waves: 80 },
+  ];
+  const strands = 5;
+  const steps = 1440;
+  const paths = rings.flatMap((ring, k) =>
+    Array.from({ length: strands }, (_, s) => {
+      const phase = (s / strands) * Math.PI * 2; // the strands spread over a whole wave, so they weave
+      let d = "";
+      for (let i = 0; i <= steps; i++) {
+        const t = (i / steps) * Math.PI * 2;
+        const rr = r * (ring.at + ring.amp * Math.sin(ring.waves * t + phase + k));
+        d += `${i ? " L" : "M"} ${(Math.cos(t) * rr).toFixed(1)} ${(Math.sin(t) * rr).toFixed(1)}`;
+      }
+      return <path key={`${k}-${s}`} d={`${d} Z`} />;
+    }),
+  );
+  const mask = `rs${React.useId().replace(/\W/g, "")}`;
+  return (
+    <svg width={width} height={height} style={{ position: "absolute", inset: 0 }}>
+      <defs>
+        <radialGradient id={mask} cx={cx} cy={cy} r={r * 1.05} gradientUnits="userSpaceOnUse">
+          <stop offset="0" stopColor="#fff" stopOpacity={0.15} />
+          <stop offset="0.5" stopColor="#fff" stopOpacity={0.45} />
+          <stop offset="0.85" stopColor="#fff" stopOpacity={1} />
+        </radialGradient>
+        <mask id={`${mask}m`}>
+          <rect width={width} height={height} fill={`url(#${mask})`} />
+        </mask>
+      </defs>
+      <g mask={`url(#${mask}m)`} opacity={shown}>
+        <g
+          transform={`translate(${cx} ${cy}) rotate(${turn})`}
+          fill="none"
+          stroke={look.ink}
+          strokeOpacity={0.26}
+          strokeWidth={0.9 * unit}
+        >
+          {paths}
+          <circle r={r * 1.02} strokeOpacity={0.3} strokeWidth={1.6 * unit} />
+          <circle r={r * 1.06} strokeOpacity={0.18} />
+        </g>
+      </g>
+    </svg>
+  );
+};
+
+const Engraving: React.FC<BeatProps> = ({ beat, beatFrame, split }) => {
   const look = useLook();
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
@@ -187,9 +250,26 @@ const Engraving: React.FC<BeatProps> = ({ beat, beatFrame }) => {
     [width - inset, height - inset, 180],
     [inset, height - inset, 270],
   ];
+  // the rosette's middle: the open area of a full graphic, or the graphic's part of a split one
+  const { fullPad, splitPad } = frameGeometry(width, height);
+  const centre = (pad: typeof fullPad) => [
+    (pad.left + width - pad.right) / 2,
+    (pad.top + height - pad.bottom) / 2,
+  ];
+  const [fx, fy] = centre(fullPad);
+  const [sx, sy] = centre(splitPad);
+  const fullR = (vertical ? 470 : 400) * unit;
+  const splitR = (vertical ? 420 : 380) * unit;
   return (
     <AbsoluteFill style={{ backgroundColor: look.ground }}>
       <Grain opacity={0.24} />
+      <Rosette
+        cx={fx + (sx - fx) * split}
+        cy={fy + (sy - fy) * split}
+        r={fullR + (splitR - fullR) * split}
+        turn={frame * 0.04 + beat * 12 * change}
+        shown={draw}
+      />
       {/* a halftone shadow gathering in the corners */}
       <AbsoluteFill
         style={{

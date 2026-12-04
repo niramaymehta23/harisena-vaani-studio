@@ -139,6 +139,16 @@ class TestPictureSpecs(unittest.TestCase):
             studio._check_pictures({"court": {"description": "King Akbar on a throne", "complex": "x y z"}})[1]
         )
 
+    def test_the_channel_s_own_speakers_count_as_people(self):
+        with tempfile.TemporaryDirectory() as temp:
+            speakers = Path(temp) / "speakers.txt"
+            speakers.write_text("# who speaks\nPujya Dev Swami\n")
+            with mock.patch.object(studio, "SPEAKERS_FILE", speakers):
+                errors = studio._check_pictures({"seat": "an empty seat where Dev sat, with a garland"})[1]
+            self.assertTrue([e for e in errors if "would show a person (dev)" in e], errors)
+            with mock.patch.object(studio, "SPEAKERS_FILE", Path(temp) / "none.txt"):
+                self.assertEqual(studio._check_pictures({"seat": "an empty seat where Dev sat, with a garland"})[1], [])
+
     def test_the_storyboard_check_says_which_pictures_cost_more(self):
         board = {
             "style": "paper",
@@ -173,7 +183,7 @@ class TestMakingPictures(unittest.TestCase):
         self.boards[number] = (target, {}, board, [])
 
     def make(self, *numbers, models=None, **flags):
-        def generate(description, style, key, model):
+        def generate(description, style, key, model, shape=None):
             self.asked.append((description, model))
             if self.error and self.error_on in (None, description):
                 raise self.error
@@ -207,7 +217,7 @@ class TestMakingPictures(unittest.TestCase):
         return [model for _, model in self.asked]
 
     def test_every_picture_starts_on_the_cheap_model_and_is_logged(self):
-        self.board(1, {"mango": "a ripe golden mango", "chain": "a heavy gold chain"})
+        self.board(1, {"mango": "a ripe golden mango", "watch": "a silver pocket watch"})
         self.make(1)
         self.assertEqual(self.models_used(), [CHEAP, CHEAP])
         self.assertEqual(self.note("mango")["model"], CHEAP)
@@ -306,23 +316,23 @@ class TestMakingPictures(unittest.TestCase):
         self.assertTrue(self.log()[1].endswith(f"· redo · {PRO} · it looked like a pear"), self.log()[1])
 
     def test_a_stopped_pro_run_never_pays_for_the_same_picture_twice(self):
-        self.board(1, {"mango": "a ripe golden mango", "chain": "a heavy gold chain"})
+        self.board(1, {"mango": "a ripe golden mango", "watch": "a silver pocket watch"})
         self.make(1)
-        self.error, self.error_on = studio.StudioError("Gemini said 429: quota"), "a heavy gold chain"
+        self.error, self.error_on = studio.StudioError("Gemini said 429: quota"), "a silver pocket watch"
         for _again in range(2):
             with self.assertRaisesRegex(studio.StudioError, "429"):
-                self.make(1, pro=["mango", "chain"], why="wrong")
+                self.make(1, pro=["mango", "watch"], why="wrong")
         self.assertEqual(self.asked.count(("a ripe golden mango", PRO)), 1)
         self.error = None
-        self.make(1, pro=["mango", "chain"], why="wrong")
+        self.make(1, pro=["mango", "watch"], why="wrong")
         self.assertEqual(self.asked.count(("a ripe golden mango", PRO)), 1)
         self.make(1, pro=["mango"], redo=["mango"], why="wrong again")
         self.assertEqual(self.asked.count(("a ripe golden mango", PRO)), 2)
 
     def test_a_stopped_run_says_what_it_made_and_with_which_model(self):
-        self.board(1, {"mango": "a ripe golden mango", "chain": "a heavy gold chain"})
+        self.board(1, {"mango": "a ripe golden mango", "watch": "a silver pocket watch"})
         self.empty = {CHEAP}
-        self.error, self.error_on = studio.StudioError("Gemini said 429: quota"), "a heavy gold chain"
+        self.error, self.error_on = studio.StudioError("Gemini said 429: quota"), "a silver pocket watch"
         with self.assertRaisesRegex(studio.StudioError, "429"):
             self.make(1)
         self.assertIn(f"Made 1 with {PRO}: mango", self.printed)
@@ -337,7 +347,7 @@ class TestMakingPictures(unittest.TestCase):
         self.assertEqual(self.models_used(), [CHEAP, PRO])
 
     def test_a_picture_the_cheap_model_cannot_make_goes_to_pro(self):
-        self.board(1, {"mango": "a ripe golden mango", "chain": "a heavy gold chain"})
+        self.board(1, {"mango": "a ripe golden mango", "watch": "a silver pocket watch"})
         self.empty = {CHEAP}
         self.make(1)
         self.assertEqual(self.models_used(), [CHEAP, CHEAP, PRO, CHEAP, CHEAP, PRO])
@@ -346,7 +356,7 @@ class TestMakingPictures(unittest.TestCase):
         self.assertEqual((self.note("mango")["model"], self.note("mango")["cheap_tries"]), (PRO, 1))
 
     def test_a_cheap_model_that_is_down_does_not_send_a_whole_run_to_pro(self):
-        self.board(1, {name: f"a fine old {name}" for name in ("mango", "chain", "shawl", "crown")})
+        self.board(1, {name: f"a fine old {name}" for name in ("mango", "watch", "shawl", "crown")})
         self.empty = {CHEAP}
         with self.assertRaisesRegex(studio.StudioError, "may be down"):
             self.make(1)

@@ -50,7 +50,9 @@ const Fit: React.FC<{
         flexDirection: "column",
         alignItems: align,
         scale: scale < 1 ? `${scale}` : undefined,
-        transformOrigin: align === "center" ? "center" : "left center",
+        // Shrunk from its centre: from the left edge, a left-aligned block that had to shrink sat off-centre, with an
+        // empty band down the right of its area.
+        transformOrigin: "center",
       }}
     >
       {children}
@@ -282,7 +284,7 @@ const breakLines = (
       else if (LEADING.has(clean(last)) && to - from > 1) p += 0.3;
       if (hot[to - 1] && hot[to]) p += 1; // an emphasised phrase split: as bad as a word alone
       if (sentences > 1 && !SENTENCE_END.test(last)) p += 0.08;
-      // a new sentence's or clause's first word left at the end of a line ("this maths. Could", "Swamiji's life, we")
+      // a new sentence's or clause's first word left at the end of a line ("this week. Could", "the garden, we")
       if (to - from > 1 && SENTENCE_END.test(words[to - 2])) p += 0.6;
       else if (to - from > 1 && /,[”"’')]*$/.test(words[to - 2])) p += 0.6;
     }

@@ -84,6 +84,8 @@ export type Setting = "city" | "palace" | "water" | "hills" | "arch" | "sky";
 export type PictureScene = Graphic & {
   type: "picture";
   setting: Setting;
+  // a generated picture of the whole place, drawn instead of the setting
+  backdrop?: string;
   hero?: string;
   kicker?: string;
   title?: string;
