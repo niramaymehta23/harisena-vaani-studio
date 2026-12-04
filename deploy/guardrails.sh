@@ -107,10 +107,16 @@ gcloud run services add-iam-policy-binding "$SERVICE" --project "$PROJECT_ID" --
   --member "serviceAccount:$killer" --role roles/run.admin >/dev/null
 gcloud run jobs add-iam-policy-binding "$GPU_JOB" --project "$PROJECT_ID" --region "$REGION" \
   --member "serviceAccount:$killer" --role roles/run.developer >/dev/null
+# Eventarc delivers each budget message to the function as its trigger's account, which must be allowed to invoke
+# the function's Cloud Run service. Without that (the project's default account, which has no such right) every
+# message was turned away with a 403 and the switch never ran (Nov 2026).
 gcloud functions deploy gujlish-killswitch --gen2 --project "$PROJECT_ID" --region "$REGION" \
   --runtime python312 --source deploy/killswitch --entry-point stop_spending --trigger-topic "$topic" \
+  --trigger-service-account "$killer" \
   --service-account "$killer" --memory 256Mi --max-instances 1 \
   --set-env-vars "PROJECT_ID=$PROJECT_ID,REGION=$REGION,SERVICE=$SERVICE,GPU_JOB=$GPU_JOB" >/dev/null
+gcloud run services add-iam-policy-binding gujlish-killswitch --project "$PROJECT_ID" --region "$REGION" \
+  --member "serviceAccount:$killer" --role roles/run.invoker >/dev/null
 
 name="HariSena Vaani Studio monthly budget"
 existing=$(gcloud billing budgets list --billing-account "$BILLING_ACCOUNT" \
