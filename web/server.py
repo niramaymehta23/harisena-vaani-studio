@@ -96,6 +96,9 @@ CATALOGUE_VERSION = 2
 CATALOGUE_FIELDS = ("name", "model", "mode", "status", "progress", "message", "duration", "processed", "size")
 CATALOGUE_FIELDS += ("sha256", "started")
 TITLE_LIMIT = 120  # characters in a talk's name
+# Bytes (UTF-8) in a recording's file name. Linux allows 255 a name, and the files of a talk's steps add up to 35 to
+# its stem (".<stem>.gujlish.en.captions.partial.jsonl"), and a copy's number 3 more.
+FILENAME_BYTES = 200
 SIGN_IN_FAILURES = 20  # wrong passwords on the whole site (SignInLimit) per this many seconds
 SIGN_IN_SECONDS = 15 * 60
 # Characters of finished talks' files kept in memory; parsed, they take about twice that in bytes (Nov 2026 talks).
@@ -276,11 +279,22 @@ def probe_audio(path: Path) -> float | None:
 
 
 def clean_filename(name: str) -> str:
-    """Preserve Gujarati/English filenames, stripping paths and unsafe characters."""
+    """Preserve Gujarati/English filenames, stripping paths and unsafe characters, within 180 characters and
+    FILENAME_BYTES bytes: a longer name keeps its extension, and its end is cut between letters, never between a
+    letter and its vowel sign."""
     raw_name = unicodedata.normalize("NFC", Path(name.replace("\\", "/")).name)
-    return "".join(
+    cleaned = "".join(
         char if char in " .()-_" or unicodedata.category(char)[0] in "LNM" else "_" for char in raw_name
     ).strip(" .")[:180]
+    if len(cleaned.encode()) <= FILENAME_BYTES:
+        return cleaned
+    suffix = Path(cleaned).suffix if len(Path(cleaned).suffix) <= 10 else ""
+    stem, room = cleaned[: len(cleaned) - len(suffix)], FILENAME_BYTES - len(suffix.encode())
+    cut = len(stem)
+    while cut and (len(stem[:cut].encode()) > room or unicodedata.category(stem[cut : cut + 1] or " ")[0] == "M"):
+        cut -= 1
+    stem = stem[:cut].rstrip(" .")
+    return stem + suffix if stem else ""
 
 
 def clean_title(text: str) -> str:
