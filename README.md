@@ -67,8 +67,9 @@ tool does everything that must be exact.
   are drawn in code (`studio/tools/motions.py`) as Lottie files.
 - **Nine designed looks** in Remotion and React (paper, engraving, editorial, pixel, folk, watercolour, riso, sketchbook,
   clay), each drawing the same scene types in its own manner.
-- **Rendered in parallel in the cloud.** Each clip renders in its own Daytona sandbox at the same time, and the finished
-  video is checked for size, length and sound before its title, description and caption are written.
+- **Rendered wherever suits you.** On your own computer, on another machine, or in cloud sandboxes with every clip at
+  once. Each finished video is checked for size, length and sound before its title, description and caption are
+  written.
 
 See [studio/README.md](studio/README.md) for how it works and how to set it up for your own channel.
 

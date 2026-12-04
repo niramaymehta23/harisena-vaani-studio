@@ -2536,7 +2536,7 @@ def cmd_pictures(args) -> None:
             print(f"Logged in {folder / 'pictures-log.md'}")
 
 
-RENDER_FLAGS = ["--codec=h264", "--audio-codec=aac", "--crf=18", "--log=error"]  # the same on this Mac and on Daytona
+RENDER_FLAGS = ["--codec=h264", "--audio-codec=aac", "--crf=18", "--log=error"]  # the same wherever a clip renders
 
 
 def video_file(target: Path, post: dict) -> Path:

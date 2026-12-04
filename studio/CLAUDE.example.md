@@ -432,7 +432,8 @@ every frame passes. A long clip's full render is costly, so fix things here.
 ## 6. Render and report
 
 Run `render <talk> <numbers>`. It checks each finished video's size, length and sound, then writes `post.md` with the
-title, description and caption. Then pull every frame from a second either side of each scene change of the finished
+title, description and caption. If the user renders somewhere other than this computer, follow "Where to render" in
+`README.md`. Then pull every frame from a second either side of each scene change of the finished
 video and look at them as strips: a frame that differs from both its neighbours is a glitch, and motion between scenes
 should be smooth.
 
