@@ -22,10 +22,10 @@ from web.server import create_app, transcript_docx
 
 class TestMergeAndRedecode(unittest.TestCase):
     def test_forced_cut_removes_only_a_short_duplicate(self):
-        refrain = "જય શ્રી કૃષ્ણ જય શ્રી કૃષ્ણ"
+        refrain = "એક બે ત્રણ એક બે ત્રણ"
         segments = [{"text": refrain, "overlap": 0.0}, {"text": refrain + " આગળ", "overlap": 0.4}]
-        # The six repeated words are real chanting; at most a few words of a 0.4 s overlap may be dropped.
-        self.assertEqual(merge_segments(segments), f"{refrain} જય શ્રી કૃષ્ણ આગળ")
+        # The six repeated words are really spoken twice; at most a few words of a 0.4 s overlap may be dropped.
+        self.assertEqual(merge_segments(segments), f"{refrain} એક બે ત્રણ આગળ")
         segments = [{"text": "આજે machine learning", "overlap": 0.0}, {"text": "learning વિશે", "overlap": 0.4}]
         self.assertEqual(merge_segments(segments), "આજે machine learning વિશે")
 
