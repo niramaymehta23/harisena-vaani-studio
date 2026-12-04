@@ -542,7 +542,9 @@ def create_app(
     jobs = {}
     lock = Lock()
     meta_lock = Lock()  # RUN_FILE is read, changed and written back from several threads
-    edit_lock = Lock()  # one word fix at a time: each rewrites the transcript files and may save the dictionary
+    # One word fix at a time: each rewrites the transcript files and may save the dictionary. A delete takes it too, so
+    # no fix writes into a talk's folder as it goes (see unless_deleted).
+    edit_lock = Lock()
     align_lock = Lock()  # one line aligned at a time, on the CPU, with one copy of the model
     aligner: dict = {}  # "model": the Aligner (None when it can't load), loaded the first time a word is played
     aligned: dict = {}  # word times of lines aligned here, by transcript and line
@@ -1872,9 +1874,9 @@ def create_app(
     def delete_job(job_id):
         """Cancel or delete a run: stop whatever it is doing, then remove its files in the background."""
         running = []
-        # meta_lock too, so no RUN_FILE write (a rename, say) is under way as the folder goes: one that ended after the
-        # removal began could leave the file behind, and a restart would find the talk again.
-        with meta_lock, lock:
+        # meta_lock and edit_lock too, so no RUN_FILE write (a rename, say) or word fix is under way as the folder goes:
+        # a file written after the removal began could be left behind, and a restart would find the talk again.
+        with edit_lock, meta_lock, lock:
             job = find_job(job_id)
             del jobs[job_id]
             deleted.add(job["run_dir"])
@@ -1943,6 +1945,7 @@ def create_app(
         if busy(job, "gujlish"):
             return jsonify(error="Gujlish is still being written. Try again in a moment."), 409
         with edit_lock:
+            unless_deleted(job)
             transcript_json = Path(job["json"])
             data = json.loads(transcript_json.read_text(encoding="utf-8"))
             segments = data["segments"]
@@ -1978,6 +1981,12 @@ def create_app(
         if clip:
             Thread(target=save_clip, args=clip, daemon=True).start()
         return jsonify(replaced=len(places), remembered=bool(body.get("remember", True)))
+
+    def unless_deleted(job: dict) -> None:
+        """404 when the talk was deleted after the request found it. The caller holds edit_lock, which a delete takes
+        as it begins, so a fix that gets past this one writes before the folder goes."""
+        if job["run_dir"] in deleted:
+            abort(404)
 
     def evidence(data: dict, transcript_json: Path, segment: dict, context: str, start: int) -> dict:
         """Where a fix (or a rejected suggestion) happened: the recording, the sentence as heard and roughly when the
@@ -2015,6 +2024,7 @@ def create_app(
             return jsonify(error="Finish the transcript first."), 409
         clip = None
         with edit_lock:
+            unless_deleted(job)
             transcript_json = Path(job["json"])
             data = json.loads(transcript_json.read_text(encoding="utf-8"))
             segments = data["segments"]

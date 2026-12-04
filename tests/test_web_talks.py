@@ -4,10 +4,13 @@ Every signed-in browser lists and opens every talk. A talk's name is the one you
 gave it, else its file name; a name you gave always wins, and every device sees it at once."""
 
 import json
+import time
 import unicodedata
 from pathlib import Path
 from threading import Event, Thread
 from unittest.mock import patch
+
+from flask import Request
 
 import web.server as server
 from tests.test_hosted import HostedBase
@@ -360,3 +363,72 @@ class TestNames(CatalogueBase):
         self.start()
         self.assertEqual(self.history(), [])
         self.assertFalse((run_dir / RUN_FILE).exists())
+
+    def gone(self, run_dir) -> bool:
+        """Whether the run's folder is gone, waiting a little for the delete's background removal."""
+        deadline = time.monotonic() + 5
+        while run_dir.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return not run_dir.exists()
+
+    def test_a_delete_waits_for_a_word_fix_being_saved(self):
+        run_dir = self.add_talk(1)
+        self.start()
+        job_id = self.history()[0]["id"]
+        save, saving, go_on = held_once(server.save_transcript, self.transcript(run_dir).name)
+        answers = {}
+
+        def ask(action, client, **body):
+            answers[action] = client.post(f"/api/jobs/{job_id}/{action}", **body)
+
+        fix = {"segment": 0, "start": 1, "end": 2, "heard": "વાત", "correct": "કથા", "remember": False}
+        with patch("web.server.save_transcript", side_effect=save):
+            edit = Thread(target=ask, args=("edit", self.client), kwargs={"json": fix})
+            edit.start()
+            self.assertTrue(saving.wait(5))
+            delete = Thread(target=ask, args=("delete", self.browser(STRANGER)))
+            delete.start()
+            delete.join(0.3)
+            self.assertTrue(delete.is_alive())  # not while the fix is being written into the folder
+            go_on.set()
+            edit.join(5)
+            delete.join(5)
+        self.assertEqual((answers["edit"].status_code, answers["delete"].status_code), (200, 200))
+        self.assertTrue(self.gone(run_dir))
+        self.start()
+        self.assertEqual(self.history(), [])
+
+    def test_a_fix_that_arrives_as_its_talk_is_deleted_writes_nothing(self):
+        bodies = {
+            "edit": {"segment": 0, "start": 1, "end": 2, "heard": "વાત", "correct": "કથા", "remember": False},
+            "dismiss": {"segment": 1, "start": 1, "end": 2, "rule": "r1"},
+        }
+        for action, body in bodies.items():
+            with self.subTest(action):
+                self.use_new_storage()
+                run_dir = self.add_talk(1, suggestion=True)
+                self.start()
+                job_id = self.history()[0]["id"]
+                reading, go_on = Event(), Event()
+                read = Request.get_json
+
+                def held(request, *args, **kwargs):
+                    """The fix has found its talk and now reads what to change: the talk is deleted meanwhile."""
+                    if request.path.endswith(f"/{action}") and not reading.is_set():
+                        reading.set()
+                        go_on.wait(5)
+                    return read(request, *args, **kwargs)
+
+                answers = {}
+                with patch.object(Request, "get_json", held):
+                    fix = Thread(
+                        target=lambda: answers.update(fix=self.client.post(f"/api/jobs/{job_id}/{action}", json=body))
+                    )
+                    fix.start()
+                    self.assertTrue(reading.wait(5))
+                    self.assertEqual(self.browser(STRANGER).post(f"/api/jobs/{job_id}/delete").status_code, 200)
+                    self.assertTrue(self.gone(run_dir))
+                    go_on.set()
+                    fix.join(5)
+                self.assertEqual(answers["fix"].status_code, 404)
+                self.assertFalse(run_dir.exists())  # no transcript written back into the removed folder
