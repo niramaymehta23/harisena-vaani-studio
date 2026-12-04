@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,8 @@ LOG_TAIL_LINES = 12  # recent subprocess output kept for error messages
 # The last line of a Python traceback: the exception's name, then its message if any ("KeyError: 'summary_md'").
 CRASH_LINE = re.compile(r"(?:[A-Za-z_]\w*\.)*[A-Za-z_]\w*(?:Error|Exception|Exit|Interrupt)(?:: .*)?")
 UPLOAD_CHUNK_BYTES = 8 * 1024**2  # Cloud Run caps a request body at 32 MiB, so large files arrive in pieces
+UPLOADS_FOLDER = "vaani-uploads"  # in the temporary folder (local disk, not the mounted bucket): see private_folder
+NO_LINKS = getattr(os, "O_NOFOLLOW", 0)  # an open that fails on a link instead of following it
 HEX_ID = re.compile(r"[0-9a-f]{32}")
 ACTIVE = {"queued", "loading", "transcribing"}
 SWEEP_EVERY_SECONDS = 600
@@ -368,6 +371,34 @@ def leftover(run_dir: Path, cutoff: float) -> bool:
         return False
 
 
+def private_folder(path: Path) -> Path:
+    """`path` as a folder only this user can open (mode 0700), made if need be: the temporary folder may be shared with
+    the computer's other users, who must not read the recordings waiting there or swap a file for a link to elsewhere.
+    A folder already there is used only if it is a real folder (not a link) of this user's, its mode narrowed to 0700
+    (an older version left it open to reading). Otherwise a new private folder beside it is used. One process uses the
+    folder (`gunicorn --workers 1`, or `python app.py`), so all the pieces of an upload land in the same one."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    info = os.lstat(path)
+    if stat.S_ISDIR(info.st_mode) and (not hasattr(os, "getuid") or info.st_uid == os.getuid()):
+        if stat.S_IMODE(info.st_mode) != 0o700:
+            os.chmod(path, 0o700)
+        return path
+    print(f"{path} is a link or another user's folder, so uploads wait in a new private folder instead.", flush=True)
+    return Path(tempfile.mkdtemp(prefix=f"{path.name}-", dir=path.parent))
+
+
+def plain_file(path: Path) -> bool:
+    """Whether `path` is a file itself, not a link to one (nor anything else)."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
 def host_name(netloc: str) -> str | None:
     """The host of a "host[:port]", in lower case and an IPv6 address without its brackets; None when malformed."""
     try:
@@ -557,7 +588,8 @@ def create_app(
     stopping = {}  # (job id, step) -> why its process is being stopped: "pause", "stop" or "delete"
     deleted = set()  # run folders being removed in the background
     claims = set()  # requests let through to start a transcription on a hosted site, until they end (take_the_place)
-    uploads_dir = Path(tempfile.gettempdir()) / "vaani-uploads"  # local disk, not the mounted bucket
+    uploads_dir: list[Path] = []  # where pieces of uploads wait (upload_folder), made at the first upload
+    uploads_lock = Lock()
     last_sweep = [0.0]
     sequence = [0]
     recovered = [False]
@@ -1079,7 +1111,7 @@ def create_app(
                 folder.rmdir()  # only succeeds once empty
             except OSError:
                 pass
-        for path in [*storage.RECORDINGS.glob("*"), *uploads_dir.glob("*")]:
+        for path in [*storage.RECORDINGS.glob("*"), *upload_folder().glob("*")]:
             try:
                 old = datetime.fromtimestamp(path.stat().st_mtime) < cutoff
             except OSError:
@@ -1518,10 +1550,16 @@ def create_app(
             with lock:
                 claims.discard(claim)
 
+    def upload_folder() -> Path:
+        with uploads_lock:
+            if not uploads_dir:
+                uploads_dir.append(private_folder(Path(tempfile.gettempdir()) / UPLOADS_FOLDER))
+            return uploads_dir[0]
+
     def upload_path(upload_id: str) -> Path:
         if not HEX_ID.fullmatch(upload_id):
             abort(404)
-        return uploads_dir / f"{browser_tag()}-{upload_id}.part"
+        return upload_folder() / f"{browser_tag()}-{upload_id}.part"
 
     @app.post("/api/uploads")
     def start_upload():
@@ -1530,17 +1568,16 @@ def create_app(
                 busy = site_busy()
             if busy:
                 return jsonify(error=BUSY_MESSAGE), 429
-        uploads_dir.mkdir(parents=True, exist_ok=True)
         drop_stale_uploads()
         upload_id = uuid4().hex
-        upload_path(upload_id).write_bytes(b"")
+        os.close(os.open(upload_path(upload_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_LINKS, 0o600))
         return jsonify(id=upload_id), 201
 
     def drop_stale_uploads() -> None:
         """Remove pieces of uploads that stopped coming in an hour ago. On Cloud Run this folder is in memory, and the
         retention sweep, which also clears it, is off when recordings are kept."""
         cutoff = time.time() - LEFTOVER_SECONDS
-        for path in uploads_dir.glob("*.part"):
+        for path in upload_folder().glob("*.part"):
             try:
                 if path.stat().st_mtime < cutoff:
                     path.unlink(missing_ok=True)
@@ -1551,17 +1588,21 @@ def create_app(
     def upload_chunk(upload_id):
         """Append one piece. `offset` must equal the bytes received so far, so a resent piece is never doubled."""
         path = upload_path(upload_id)
-        if not path.exists():
+        try:
+            handle = os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | NO_LINKS), "ab")
+        except OSError:  # not there, or a link
             abort(404)
-        size = path.stat().st_size
-        offset = request.args.get("offset", type=int)
-        if offset != size:
-            return jsonify(error="Upload out of order.", received=size), 409
-        data = request.get_data(cache=False)
-        if len(data) > UPLOAD_CHUNK_BYTES or size + len(data) > settings.max_upload_mb * 1024**2:
-            path.unlink(missing_ok=True)
-            return jsonify(error=f"This file exceeds the {round(settings.max_upload_mb)} MB upload limit."), 413
-        with path.open("ab") as handle:
+        with handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                abort(404)
+            size = os.fstat(handle.fileno()).st_size
+            offset = request.args.get("offset", type=int)
+            if offset != size:
+                return jsonify(error="Upload out of order.", received=size), 409
+            data = request.get_data(cache=False)
+            if len(data) > UPLOAD_CHUNK_BYTES or size + len(data) > settings.max_upload_mb * 1024**2:
+                path.unlink(missing_ok=True)
+                return jsonify(error=f"This file exceeds the {round(settings.max_upload_mb)} MB upload limit."), 413
             handle.write(data)
         return jsonify(received=size + len(data))
 
@@ -1637,7 +1678,7 @@ def create_app(
         if not take_the_place():
             return refuse(BUSY_MESSAGE, 429)
         partial = upload_path(upload_id) if upload_id and not upload else None
-        if partial is not None and not partial.exists():
+        if partial is not None and not plain_file(partial):
             return jsonify(error="The upload did not finish. Please try again."), 400
         storage.RECORDINGS.mkdir(parents=True, exist_ok=True)
         if upload or partial is not None:
