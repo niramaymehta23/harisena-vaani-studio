@@ -79,6 +79,14 @@ class TestWorkers(unittest.TestCase):
         self.assertEqual(self.job["message"], "Transcript ready")
         self.assertEqual(self.job["txt"], str(self.txt))
 
+    def test_a_transcript_outside_the_run_folder_is_not_taken_in(self):
+        """On the hosted site these paths come from the GPU job's progress file in the shared storage."""
+        for txt, data in (("/etc/hosts", "/etc/hosts.json"), (str(self.run_dir / ".." / "x.txt"), str(self.json))):
+            with self.subTest(txt):
+                self.retry_transcription(FakeWorker([event(stage="complete", txt=txt, json=data)]))
+                self.assertEqual(self.job["status"], "error")
+                self.assertIsNone(self.job["txt"])
+
     def test_transcription_failure_reports_the_last_error_line(self):
         self.retry_transcription(FakeWorker(["Error: first", "noise", "Error: ffmpeg is missing"], code=1))
         self.assertEqual(self.job["status"], "error")

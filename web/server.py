@@ -1235,7 +1235,13 @@ def create_app(
                     message=f"Transcribing · {event['chunks']} chunks completed",
                 )
             elif event["stage"] == "complete":
-                change(txt=event["txt"], json=event["json"])
+                # Hosted, these come from the GPU job's progress file in the shared storage: only a transcript in
+                # this run's own folder is taken in (it is read and offered for download from then on).
+                txt, data = (Path(os.path.normpath(event[key])) for key in ("txt", "json"))
+                if (txt.parent, data.parent, txt.suffix, data.suffix) == (run_dir, run_dir, ".txt", ".json"):
+                    change(txt=str(txt), json=str(data))
+                else:
+                    print(f"Run {job_id}: ignored a transcript outside its folder ({txt}, {data}).", flush=True)
             elif event["stage"] == "loading":
                 change(device=event["device"])
 

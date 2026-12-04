@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from transcriber.files.textutil import write_json  # noqa: E402
 from web import usage  # noqa: E402
+from web.settings import MODELS  # noqa: E402
 
 EVENT_PREFIX = "ASR_EVENT "
 KEEP_EVENTS = 50  # the progress file holds the latest events; the website reads it every couple of seconds
@@ -26,10 +27,41 @@ KEEP_LOGS = 12
 WRITE_EVERY_SECONDS = 2.0
 USAGE_EVERY_SECONDS = 30.0
 FINAL_WRITE_WAITS = (0, 2, 5, 10)  # the website waits for the last write (the result): tried again after these seconds
+TRANSCRIBE = Path(__file__).resolve().with_name("transcribe.py")
+# The flags the website gives a transcription (web/server.py, process), and whether each takes a value.
+FLAGS = {"--mode": True, "--output-dir": True, "--dictionary": True, "--progress-json": False}
+MODES = {"mixed", "native"}
+
+
+def checked(command, progress: Path) -> list[str]:
+    """The command to run: the website's, if it is a transcription as the website starts one (Python running
+    scripts/transcribe.py on one recording with one of the models, the website's flags only, writing into the run
+    folder that holds the progress file), run on this job's own Python. Anything else raises ValueError, so whoever
+    could set the job's environment still could not make it run another program."""
+    if not isinstance(command, list) or len(command) < 4 or not all(isinstance(word, str) for word in command):
+        raise ValueError("it is not a transcription command")
+    python, script, recording, model, *flags = command
+    if not Path(python).name.startswith("python") or Path(script).resolve() != TRANSCRIBE:
+        raise ValueError(f"it runs {python} {script}, not the transcription script")
+    if recording.startswith("-") or model not in MODELS:
+        raise ValueError(f"it names no recording or an unknown model ({recording!r}, {model!r})")
+    index = 0
+    while index < len(flags):
+        flag = flags[index]
+        if flag not in FLAGS:
+            raise ValueError(f"unknown flag {flag!r}")
+        if FLAGS[flag]:
+            value = flags[index + 1] if index + 1 < len(flags) else None
+            if value is None or value.startswith("-"):
+                raise ValueError(f"{flag} without its value")
+            if (flag == "--mode" and value not in MODES) or (flag == "--output-dir" and Path(value) != progress.parent):
+                raise ValueError(f"{flag} {value!r}")
+            index += 1
+        index += 1
+    return [sys.executable, *command[1:]]
 
 
 def main() -> int:
-    command = json.loads(os.environ["VAANI_JOB_COMMAND"])
     progress = Path(os.environ["VAANI_JOB_EVENTS"])
     execution = os.environ.get("CLOUD_RUN_EXECUTION", f"local-{int(time.time())}")
     run = progress.parent.name
@@ -56,6 +88,13 @@ def main() -> int:
             return False
         return True
 
+    try:
+        command = checked(json.loads(os.environ["VAANI_JOB_COMMAND"]), progress)
+    except ValueError as error:  # the result says why at once, so the website need not wait for the job to end
+        state.update(done=True, code=2, logs=[f"Error: Refused the transcription command: {error}."])
+        print(state["logs"][-1], flush=True)
+        save(force=True)
+        return 2
     worker = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True
     )
