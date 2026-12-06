@@ -2,6 +2,10 @@
 
 Lines are grouped by *time* (every segment starting in the same 40-second window), never by count, so correcting a word
 changes the text of one passage and moves no boundary: only that passage is re-indexed and re-embedded.
+
+A story and the point it makes rarely fit in one 40-second window, so each passage with English is also embedded by
+its English with the passages either side (about two minutes, overlapping): a question about a theme then finds the
+story told for it. A Gujarati fix changes none of that English; a new translation of a line re-embeds three windows.
 """
 
 from __future__ import annotations
@@ -10,7 +14,7 @@ import bisect
 import hashlib
 import json
 import re
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, replace
 
 WINDOW = 40.0
 MEANING_LIMIT = 6000  # characters sent for one embedding; a 40-second passage is far shorter
@@ -29,6 +33,7 @@ class Passage:
     gl: str = ""  # Gujlish
     en: str = ""  # English
     sm: str = ""  # summary text (English)
+    wide: str = ""  # a line passage's English with the passages either side ("" without English)
     # A "line" passage's lines, in order: (segment, start, then the length of its Gujarati, Gujlish and English text,
     # 0 where missing). With these a match found in the joined text is traced back to the line it is in.
     lines: tuple = ()
@@ -39,6 +44,10 @@ class Passage:
 
     def meaning_text(self) -> str:
         return meaning_text(self.kind, self.label, self.gu, self.en, self.sm)
+
+    def wide_text(self) -> str:
+        """What is embedded besides `meaning_text`: the English around a line passage ("" for none)."""
+        return self.wide[:MEANING_LIMIT]
 
 
 def meaning_text(kind: str, label: str, gu: str, en: str, sm: str) -> str:
@@ -91,7 +100,13 @@ def line_passages(segments: list[dict], gujlish: list[list[str]] | None = None, 
                 ),
             )
         )
-    return passages
+    english = {passage.n: passage.en for passage in passages}
+    return [
+        replace(passage, wide=" ".join(filter(None, (english.get(passage.n + step) for step in (-1, 0, 1)))))
+        if passage.en
+        else passage
+        for passage in passages
+    ]
 
 
 def line_at(lines, column: str, offset: int) -> tuple[int, float] | None:

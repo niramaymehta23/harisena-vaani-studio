@@ -49,6 +49,21 @@ DOUBLED = re.compile(r"(.)\1+")
 
 NEAR_MIN = 4  # keys this long or longer also match keys one edit away; shorter ones would match too much
 
+# Words nearly every passage has. Beside other words they find nothing worth reading, yet a question is full of them
+# ("what is the value of a human soul"), and every passage they match pushes the ones about its subject down. Only
+# words that are never the subject are listed: not "will" (God's will), "being", "maa" (mother as well as "in"), or
+# "be" and "so", which are also Gujlish for two and a hundred. The pieces of shortened words ("what's" is read as
+# "what" and "s") are listed too.
+COMMON = frozenset(
+    """a about am an and any are as at been but by can could did do does done for from had has have he her here him
+    his how i if in into is it its may me must my no not of on or our say said says shall she should some tell than
+    that the their them then there these they this those to us was we were what when where which who whom whose why
+    with would you your
+    s t d ll m re ve don doesn didn isn aren wasn weren haven hasn hadn couldn shouldn wouldn
+    aa ane che chhe cho chho chu chhu e etle hata hati hato hatu je ke na ne ni nu pan shu shun te thi
+    અને આ એ એટલે કે છે છો છું જે તે તો થી નું ના ની ને નો પણ માં શું હતા હતી હતું હતો""".split()
+)
+
 
 def fold(word: str) -> str:
     """One word as the index stores it: lowercase, Gujarati digits as ASCII, accents off Latin letters."""
