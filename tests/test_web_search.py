@@ -200,7 +200,8 @@ class TestMeaningSearch(SearchBase):
         self.add_talk(1, stages=("gujlish", "translation"))
         embedder = FakeEmbedder()
         self.start(embedder=embedder)
-        self.assertEqual(embedder.seen, ["આજે વાત હા સુરેસ\nToday a talk Yes Sures"])  # Gujarati and English only
+        # its Gujarati and English (no Gujlish), and on its own the English around it (here none either side)
+        self.assertEqual(embedder.seen, ["આજે વાત હા સુરેસ\nToday a talk Yes Sures", "Today a talk Yes Sures"])
         self.assertEqual(self.find("conversation")["talks"], [])  # words only unless asked
         result = self.find("conversation", meaning=1)
         self.assertEqual(result["meaning"], "on")
@@ -243,6 +244,15 @@ class TestQuestions(SearchBase):
             "start": 0.0, "seg": 0, "link": f"#talk={job_id}&t=0",
         }])  # fmt: skip
         self.assertEqual(answers.models, ["gemini-4-hydrogen"])
+
+    def test_a_citation_opens_the_line_its_quote_is_in(self):
+        answers = FakeAnswers(json.dumps({"answer": "Sures agreed [1].", "quotes": {"1": "Yes Sures"}}))
+        self.start(embedder=FakeEmbedder(), answers=answers)
+        [cite] = self.ask("What did Sures say?")["citations"]
+        job_id = self.job_id(self.first)
+        self.assertEqual(
+            (cite["time"], cite["start"], cite["seg"], cite["link"]), ("00:05", 5.0, 1, f"#talk={job_id}&t=5")
+        )  # the second line of the passage, where those words are
 
     def test_nothing_found_asks_no_model(self):
         answers = FakeAnswers()
@@ -312,7 +322,7 @@ class TestIncrementalUpdates(SearchBase):
         ))  # fmt: skip
         self.idle()
         self.assertEqual({talk for talk, _ in self.calls}, {self.job})
-        self.assertEqual(self.embedder.seen, ["આજે વાત હા સુરેસ\nToday a talk Yes Sures"])
+        self.assertEqual(self.embedder.seen, ["આજે વાત હા સુરેસ\nToday a talk Yes Sures", "Today a talk Yes Sures"])
         self.assertEqual(self.talk_ids(self.find("today")), [self.job])
         with patch.dict("os.environ", {"GEMINI_API_KEY": "g"}):
             self.assertEqual(self.client.post(f"/api/jobs/{self.job}/summarize").status_code, 202)
@@ -426,7 +436,7 @@ class TestSnapshots(SearchBase):
         self.snapshot.write_bytes(b"\0" * 4096)
         self.assertEqual(len(self.restart()), 2)
         self.assertEqual(len(self.find("vaat")["talks"]), 2)
-        self.assertEqual(len(self.embedder.seen), 2)
+        self.assertEqual(len(self.embedder.seen), 3)  # each talk's passage, and the English around the translated one
 
     def test_a_snapshot_never_creates_the_storage_folder(self):
         self.search.folder = self.root / "gone" / ".search"

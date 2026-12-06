@@ -3,10 +3,14 @@
 Tables: `talks` (one row a talk with its names), `passages` (see passages.py), the FTS5 tables `texts` (a passage's
 Gujarati, Gujlish, English and summary text, plus its words' spelling keys) and `titles` (a talk's names and their
 keys), `vocab` and `near` (every spelling key in use and its one-letter deletions, for typos) and `vectors` (one
-embedding per distinct text, float16). Embeddings are mirrored in a `VectorTable` in RAM for exact cosine search.
+embedding per distinct text, float16). Embeddings are mirrored in a `VectorTable` in RAM for exact cosine search. A
+passage has up to two: its own text (`vec`) and, for a line passage, its English with the passages either side
+(`wide_vec`); it is as close to a query as the closer of them.
 
-`put_talk` compares passages by digest, so a talk that changed in one place rewrites one row and needs one new
-embedding. Every public method holds one lock; the service calls them from request threads and one worker.
+`put_talk` compares passages by digest, so a talk that changed in one place rewrites only the rows whose texts changed
+and embeds only their new texts: a Gujarati word fix, one row and one embedding; a new English line, the three rows
+whose English windows hold it. Every public method holds one lock; the service calls them from request threads and one
+worker.
 """
 
 from __future__ import annotations
@@ -18,22 +22,26 @@ import threading
 import weakref
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from itertools import zip_longest
 from pathlib import Path
 
 import numpy as np
 
-from .passages import Passage, line_at, meaning_text
-from .text import GUJARATI, NEAR_MIN, TOKEN_CHARS, WORD, edit_variants, fold, similar, sound_key, words
+from .passages import MEANING_LIMIT, Passage, line_at, meaning_text
+from .text import COMMON, GUJARATI, NEAR_MIN, TOKEN_CHARS, WORD, edit_variants, fold, similar, sound_key, words
 
-SCHEMA_VERSION = "2"
+SCHEMA_VERSION = "3"  # 3: line passages also embed the English around them (wide, wide_vec)
 TOKENIZER = f"porter unicode61 remove_diacritics 2 tokenchars '{TOKEN_CHARS}'"
 LIST_LIMIT = 300  # rows taken from each ranked list before fusing
 RRF_K = 60  # reciprocal-rank fusion: a row's score is the sum of weight / (RRF_K + rank) over the lists it is in
-WEIGHTS = {"words": 1.0, "spelling": 0.6, "meaning": 0.8, "every": 1.0}
+# A word found as written is nearly always found by its spelling too, so a passage with one of the words is in two
+# lists. A meaning match counts as much as both together: otherwise every passage sharing one common word with a
+# question ranks above a story that answers it without using its words.
+WEIGHTS = {"words": 1.0, "spelling": 0.6, "meaning": 1.6, "every": 1.0}
 NAME_WEIGHTS = {"words": 1.5, "spelling": 0.9, "every": 1.5}
-MEANING_K = 40
+MEANING_K = 80  # embeddings compared closely; most line passages have two, so about 40 passages
 MEANING_FLOOR = 0.45  # cosine similarity below which a passage is not "about" the query
-MEANING_BAND = 0.15  # and never further than this below the best match
+MEANING_BAND = 0.15  # and in search results never further than this below the best match (a question takes all)
 SNIPPET_WORDS = 30
 SNIPPET_LEAD = 8  # words shown before the first match
 
@@ -46,8 +54,10 @@ CREATE TABLE talks(
 CREATE TABLE passages(
     id INTEGER PRIMARY KEY, talk INTEGER NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL, start REAL, stop REAL,
     seg INTEGER, label TEXT NOT NULL, gu TEXT NOT NULL, gl TEXT NOT NULL, en TEXT NOT NULL, sm TEXT NOT NULL,
-    lines TEXT NOT NULL, keys TEXT NOT NULL, digest TEXT NOT NULL, vec TEXT, UNIQUE(talk, kind, n));
+    lines TEXT NOT NULL, keys TEXT NOT NULL, digest TEXT NOT NULL, vec TEXT, wide TEXT NOT NULL, wide_vec TEXT,
+    UNIQUE(talk, kind, n));
 CREATE INDEX passages_vec ON passages(vec);
+CREATE INDEX passages_wide_vec ON passages(wide_vec);
 CREATE VIRTUAL TABLE texts USING fts5(
     gu, gl, en, sm, keys, content='passages', content_rowid='id', tokenize="{TOKENIZER}", prefix='2 3');
 CREATE VIRTUAL TABLE titles USING fts5(given, auto, file, keys, tokenize="{TOKENIZER}", prefix='2 3');
@@ -335,15 +345,22 @@ class TalkIndex:
         return True
 
     def missing_vectors(self, limit: int = 100) -> list[tuple[str, str]]:
-        """(vector key, text to embed) for passages whose text has no embedding yet, each text once."""
+        """(vector key, text to embed) for passages whose texts have no embedding yet, each text once."""
         with self.lock:
             rows = self.db.execute(
-                "SELECT vec, kind, label, gu, en, sm, MIN(id) AS first FROM passages "
+                "SELECT vec, kind, label, gu, en, sm, NULL, MIN(id) AS first, 0 AS part FROM passages "
                 "WHERE vec IS NOT NULL AND NOT EXISTS (SELECT 1 FROM vectors WHERE vectors.key = passages.vec) "
-                "GROUP BY vec ORDER BY first LIMIT ?",
+                "GROUP BY vec "
+                "UNION ALL SELECT wide_vec, '', '', '', '', '', wide, MIN(id), 1 FROM passages "
+                "WHERE wide_vec IS NOT NULL AND NOT EXISTS (SELECT 1 FROM vectors WHERE vectors.key = passages.wide_vec) "
+                "GROUP BY wide_vec ORDER BY first, part LIMIT ?",
                 (limit,),
             ).fetchall()
-        return [(key, meaning_text(kind, label, gu, en, sm)) for key, kind, label, gu, en, sm, _ in rows]
+        missing = {}  # a text that is one passage's own and another's English window is embedded once
+        for key, kind, label, gu, en, sm, window, *_ in rows:
+            text = window[:MEANING_LIMIT] if window is not None else meaning_text(kind, label, gu, en, sm)
+            missing.setdefault(key, text)
+        return list(missing.items())
 
     def put_vectors(self, vectors: dict[str, list[float]]) -> int:
         """Store embeddings by vector key. Ones no passage needs any more (it changed meanwhile) are skipped."""
@@ -355,7 +372,7 @@ class TalkIndex:
                         vector = unit(values, self.dims)
                     except ValueError:
                         continue
-                    if not self.db.execute("SELECT 1 FROM passages WHERE vec = ? LIMIT 1", (key,)).fetchone():
+                    if not self._used(key):
                         continue
                     blob = vector.astype(np.float16).tobytes()
                     self.db.execute("INSERT OR REPLACE INTO vectors(key, value) VALUES (?, ?)", (key, blob))
@@ -394,16 +411,17 @@ class TalkIndex:
         return True
 
     def _insert_passage(self, talk_id: int, passage: Passage, uses: Counter, passage_id: int | None) -> None:
-        text = passage.meaning_text()
+        text, window = passage.meaning_text(), passage.wide_text()
         keys = " ".join(key_list(passage.gu, passage.gl, passage.en, passage.sm))  # every word's key, for BM25
         passage_id = self.db.execute(
-            "INSERT INTO passages(id, talk, kind, n, start, stop, seg, label, gu, gl, en, sm, lines, keys, digest, vec) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO passages(id, talk, kind, n, start, stop, seg, label, gu, gl, en, sm, lines, keys, digest, vec, "
+            "wide, wide_vec) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 passage_id, talk_id, passage.kind, passage.n, passage.start, passage.end, passage.seg, passage.label,
                 passage.gu, passage.gl, passage.en, passage.sm, json.dumps(passage.lines, separators=(",", ":")),
                 keys, passage.digest,
                 self.vector_key(text) if text else None,
+                passage.wide, self.vector_key(window) if window else None,
             ),
         ).lastrowid  # fmt: skip
         uses.update(set(keys.split()))
@@ -413,12 +431,11 @@ class TalkIndex:
         )
 
     def _delete_passage(self, passage_id: int, uses: Counter, released: set) -> None:
-        gu, gl, en, sm, keys, vec = self.db.execute(
-            "SELECT gu, gl, en, sm, keys, vec FROM passages WHERE id = ?", (passage_id,)
+        gu, gl, en, sm, keys, vec, wide_vec = self.db.execute(
+            "SELECT gu, gl, en, sm, keys, vec, wide_vec FROM passages WHERE id = ?", (passage_id,)
         ).fetchone()
         uses.subtract(set(keys.split()))
-        if vec:
-            released.add(vec)
+        released.update(key for key in (vec, wide_vec) if key)
         # `texts` indexes the passages table without a copy of its own, so it is told exactly what it indexed.
         self.db.execute(
             "INSERT INTO texts(texts, rowid, gu, gl, en, sm, keys) VALUES ('delete', ?, ?, ?, ?, ?, ?)",
@@ -444,10 +461,17 @@ class TalkIndex:
                     variants = [(variant, key) for variant in edit_variants(key)]
                     self.db.executemany("DELETE FROM near WHERE variant = ? AND key = ?", variants)
 
+    def _used(self, key: str) -> bool:
+        """Whether a passage still needs the embedding stored under `key`."""
+        return bool(
+            self.db.execute("SELECT 1 FROM passages WHERE vec = ? LIMIT 1", (key,)).fetchone()
+            or self.db.execute("SELECT 1 FROM passages WHERE wide_vec = ? LIMIT 1", (key,)).fetchone()
+        )
+
     def _unreferenced(self, released: set) -> list[str]:
         freed = []
         for key in released:
-            if not self.db.execute("SELECT 1 FROM passages WHERE vec = ? LIMIT 1", (key,)).fetchone():
+            if not self._used(key):
                 self.db.execute("DELETE FROM vectors WHERE key = ?", (key,))
                 freed.append(key)
         return freed
@@ -467,6 +491,11 @@ class TalkIndex:
         terms = list(dict.fromkeys(words(text)))
         if not terms:
             return None
+        # Common words count only when nothing else was typed. While typing, the last word may be the start of
+        # another ("of" → "offering"), so it stays.
+        kept = [term for at, term in enumerate(terms) if term not in COMMON or (live and at == len(terms) - 1)]
+        if any(term not in COMMON for term in kept):
+            terms = kept
         texts, keys, marks, key_prefix = [], [], set(), ""
         for at, term in enumerate(terms):
             last = live and at == len(terms) - 1
@@ -495,16 +524,25 @@ class TalkIndex:
             return []  # cannot happen with quoted tokenizer output; never let a query fail the page
 
     def nearest(self, vector, k: int = MEANING_K) -> list[tuple[int, float]]:
-        """(passage id, cosine similarity) for the passages whose embeddings are closest to `vector`."""
+        """(passage id, cosine similarity) for the passages whose embeddings are closest to `vector`, closest first. A
+        passage is as close as the closer of its embeddings."""
         with self.lock:
             pairs = dict(self.vectors.nearest(vector, k))
             if not pairs:
                 return []
             marks = ",".join("?" * len(pairs))
-            rows = self.db.execute(f"SELECT id, vec FROM passages WHERE vec IN ({marks})", list(pairs)).fetchall()
-        return sorted(((passage_id, pairs[key]) for passage_id, key in rows), key=lambda pair: -pair[1])
+            rows = self.db.execute(
+                f"SELECT id, vec, wide_vec FROM passages WHERE vec IN ({marks}) OR wide_vec IN ({marks})",
+                list(pairs) * 2,
+            ).fetchall()
+        none = float("-inf")
+        closest = {passage_id: max(pairs.get(own, none), pairs.get(window, none)) for passage_id, own, window in rows}
+        return sorted(closest.items(), key=lambda pair: (-pair[1], pair[0]))
 
-    def _meaning(self, vector) -> list[int]:
+    def _meaning(self, vector, band: bool = True) -> list[int]:
+        """Passages close in meaning to `vector`, closest first: above MEANING_FLOOR and, with `band`, within
+        MEANING_BAND of the closest. A line passage right beside one kept already is skipped: its English is in that
+        one's window, so a story found in both shows once."""
         if vector is None or not len(self.vectors):
             return []
         try:
@@ -513,18 +551,37 @@ class TalkIndex:
             return []  # a vector of another size: meaning search is skipped, words still answer
         if not found:
             return []
-        floor = max(MEANING_FLOOR, found[0][1] - MEANING_BAND)
-        return [passage_id for passage_id, similarity in found if similarity >= floor]
+        floor = max(MEANING_FLOOR, found[0][1] - MEANING_BAND) if band else MEANING_FLOOR
+        found = [passage_id for passage_id, similarity in found if similarity >= floor]
+        if not found:
+            return []
+        marks = ",".join("?" * len(found))
+        places = {
+            passage_id: (talk, n, kind == "line" and wide_vec is not None)
+            for passage_id, talk, n, kind, wide_vec in self.db.execute(
+                f"SELECT id, talk, n, kind, wide_vec FROM passages WHERE id IN ({marks})", found
+            )
+        }
+        kept, taken = [], set()  # (talk, n) of the line passages kept, whose windows hold their neighbours' English
+        for passage_id in found:
+            talk, n, windowed = places[passage_id]
+            if windowed:
+                if {(talk, n - 1), (talk, n + 1)} & taken:
+                    continue
+                taken.add((talk, n))
+            kept.append(passage_id)
+        return kept
 
-    def _fuse(self, query: Query, vector) -> tuple[list[tuple[int, int, float, list[str]]], dict[int, tuple]]:
-        """Passages as (id, tier, score, why) and talk name matches as {talk id: (tier, score)}.
-        Tier 0 holds rows matching every word (as written or by spelling); tier 1 the rest. With several words, the rows
-        matching all of them are a ranked list of their own, so none is lost behind rows that repeat one word often."""
+    def _fuse(self, query: Query, meaning: list[int]) -> tuple[list[tuple[int, int, float, list]], dict[int, tuple]]:
+        """Passages as (id, tier, score, why) and talk name matches as {talk id: (tier, score)}, with `meaning` the
+        passages found by meaning, closest first. Tier 0 holds rows matching every word (as written or by spelling);
+        tier 1 the rest. With several words, the rows matching all of them are a ranked list of their own, so none is
+        lost behind rows that repeat one word often."""
         texts = "{gu gl en sm}"
         lists = {
             "words": self._ranked("texts", any_of(texts, query.texts)),
             "spelling": self._ranked("texts", any_of("keys", query.keys)),
-            "meaning": self._meaning(vector),
+            "meaning": meaning,
         }
         if len(query.terms) > 1:
             lists["every"] = self._ranked("texts", all_of(texts, query))
@@ -582,7 +639,7 @@ class TalkIndex:
             query = self._query(text, live)
             if query is None:
                 return {"talks": [], "total": 0}
-            passages, names = self._fuse(query, vector)
+            passages, names = self._fuse(query, self._meaning(vector))
             rows = self._rows(pid for pid, *_ in passages)
             by_talk: dict[int, list] = defaultdict(list)
             for passage_id, tier, score, why in passages:
@@ -607,29 +664,69 @@ class TalkIndex:
             return {"talks": found, "total": len(ranking)}
 
     def context(self, text: str, vector=None, *, limit: int = 10, per_talk: int = 4, chars: int = 1200) -> list[dict]:
-        """The passages that best answer a question, at most `per_talk` from one talk, for a model to read."""
+        """The passages a model reads to answer a question: the `limit` that best answer it, at most `per_talk` from
+        one talk, and beside each line passage found the line passages either side.
+
+        Those found are taken in turn from the passages closest in meaning and from the best overall, so about half
+        are there by meaning: a story that makes the question's point without its words is read, however many
+        passages share a word with the question. For a question every meaning match above the floor counts, not only
+        those near the closest. The passages either side come as sources of their own, with their English only: the
+        model reads a story with the point it makes, and cites the moment its words are in. A talk's sources come
+        together, its lines in the order they were said, then its summary's; each passage comes once. A source keeps
+        its passage's `lines`, so a quote from it can be traced to its line."""
         with self.lock:
             query = self._query(text, False)
             if query is None:
                 return []
-            passages, _ = self._fuse(query, vector)
+            meaning = self._meaning(vector, band=False)
+            passages, _ = self._fuse(query, meaning)
             passages.sort(key=lambda item: -item[2])
-            rows = self._rows(pid for pid, *_ in passages[: limit * per_talk * 4])
+            turns = zip_longest(meaning, (passage_id for passage_id, *_ in passages))
+            order = list(dict.fromkeys(passage_id for turn in turns for passage_id in turn if passage_id is not None))
+            rows = self._rows(order[: limit * per_talk * 4])
             labels = self._talk_names({row[1] for row in rows.values()}) if rows else {}
             chosen, per = [], Counter()
-            for passage_id, *_ in passages:
+            for passage_id in order:
                 row = rows.get(passage_id)
                 if row is None or per[row[1]] >= per_talk:
                     continue
                 per[row[1]] += 1
-                _, talk_id, talk, kind, n, start, _, seg, label, gu, _, en, sm, _ = row
-                chosen.append({
-                    "talk": talk, "name": labels[talk_id][1], "kind": kind, "n": n, "start": start, "seg": seg,
-                    "label": label, "gu": gu[:chars], "en": en[:chars], "sm": sm[:chars],
-                })  # fmt: skip
+                chosen.append(row)
                 if len(chosen) == limit:
                     break
-            return chosen
+            if not chosen:
+                return []
+            found = {row[0] for row in chosen}
+            lines = {(row[1], row[4]) for row in chosen if row[3] == "line"}
+            beside = {(talk_id, n + step) for talk_id, n in lines for step in (-1, 1)} - lines
+            by_talk: dict[int, list] = defaultdict(list)
+            for row in chosen + [row for row in self._lines(beside) if row[11]]:  # those beside: with English only
+                by_talk[row[1]].append(row)
+            sources = []
+            for talk_id, talk_rows in by_talk.items():  # dicts keep the order talks were first found in
+                talk_rows.sort(key=lambda row: (row[3] != "line", row[4] if row[3] == "line" else 0))
+                for passage_id, _, talk, kind, n, start, _, seg, label, gu, _, en, sm, spans in talk_rows:
+                    sources.append({
+                        "talk": talk, "name": labels[talk_id][1], "kind": kind, "n": n, "start": start, "seg": seg,
+                        "label": label, "gu": gu[:chars] if passage_id in found else "", "en": en[:chars],
+                        "sm": sm[:chars], "lines": json.loads(spans) if spans else [],
+                    })  # fmt: skip
+            return sources
+
+    def _lines(self, places) -> list[tuple]:
+        """The rows (as `_rows` gives them) of the line passages at `places`, (talk row id, n) pairs."""
+        wanted: dict[int, list[int]] = defaultdict(list)
+        for talk_id, n in places:
+            wanted[talk_id].append(n)
+        rows = []
+        for talk_id, numbers in wanted.items():
+            rows += self.db.execute(
+                "SELECT p.id, p.talk, t.talk, p.kind, p.n, p.start, p.stop, p.seg, p.label, p.gu, p.gl, p.en, p.sm, p.lines "
+                "FROM passages p JOIN talks t ON t.id = p.talk WHERE p.talk = ? AND p.kind = 'line' "
+                f"AND p.n IN ({','.join('?' * len(numbers))})",
+                [talk_id, *numbers],
+            ).fetchall()
+        return rows
 
     def _hit(self, row: tuple, why: list[str], query: Query) -> dict:
         _, _, _, kind, n, start, stop, seg, label, gu, gl, en, sm, lines = row
