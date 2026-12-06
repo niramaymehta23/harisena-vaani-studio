@@ -35,6 +35,7 @@ from uuid import uuid4
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, session, url_for
 
 import transcriber.files.storage as storage
+from transcriber.costs import ledger
 from transcriber.english.captions import captions_current, captions_srt
 from transcriber.english.llm import LLMError, gemini_available
 from transcriber.english.summarize import UNTITLED
@@ -1412,10 +1413,14 @@ def create_app(
                 percent = min(99, round(event["done"] / event["total"] * 100))
                 set_stage(job, key, progress=percent, message=f"{verb} · {event['done']} of {event['total']}")
 
+        started = time.monotonic()
         try:
             code, logs = run_worker(command, on_event, lambda worker: started_worker(job_id, key, worker))
         except OSError as error:
             code, logs = 1, [f"Error: {error}"]
+        if settings.cloud_run:  # the site's time on this stage, however it ended, as a cost record
+            seconds = round(time.monotonic() - started, 1)
+            ledger.record("website", {"stage": key, **ledger.run_tags(job["json"]), "seconds": seconds})
         reason = finished_worker(job_id, key, token)
         if reason == "delete":
             remove_folder(Path(job["run_dir"]))

@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -99,7 +100,8 @@ class TestGeminiDailyLimit(unittest.TestCase):
             second = run_worker()
             self.assertIn("LLMError", second.stderr)
             self.assertEqual(len(self.server.requests), 2)
-            with patch("transcriber.english.llm._today", return_value="2026-12-05"):  # a new day (UTC)
+            tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+            with patch("transcriber.english.llm._today", return_value=tomorrow):  # a new day (UTC)
                 self.call()
         self.assertEqual(len(self.server.requests), 3)
 

@@ -10,6 +10,8 @@ import urllib.error
 from pathlib import Path
 from unittest import mock
 
+import transcriber.files.storage as storage
+from transcriber.costs import ledger
 from transcriber.english.llm import Completion, LLMError
 from web.search import gemini
 from web.search.index import TalkIndex, VectorTable
@@ -343,6 +345,12 @@ class FakeResponse:
 class EmbedderTest(unittest.TestCase):
     def setUp(self):
         self.requests = []
+        data = tempfile.TemporaryDirectory()  # each embedding reply writes a cost record under DATA
+        self.addCleanup(data.cleanup)
+        patcher = mock.patch.object(storage, "DATA", Path(data.name))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(ledger.settle)  # a query's record is written on another thread
 
         def urlopen(request, timeout):
             self.requests.append(request)

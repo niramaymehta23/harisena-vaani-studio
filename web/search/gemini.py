@@ -13,6 +13,7 @@ import os
 import re
 import unicodedata
 
+from transcriber.costs import ledger
 from transcriber.english.llm import GeminiLLM, LLMError, _request, gemini_key, parse_json_object
 
 from .passages import line_at
@@ -64,15 +65,17 @@ class Embedder:
 
     def documents(self, texts: list[str]) -> list[list[float]]:
         """One unit vector a text, in order."""
-        return self._embed([DOCUMENT.format(text[:TEXT_LIMIT]) for text in texts], timeout=60.0, retries=3)
+        texts = [DOCUMENT.format(text[:TEXT_LIMIT]) for text in texts]
+        return self._embed(texts, timeout=60.0, retries=3, stage="search-index")
 
     def query(self, text: str, question: bool = False) -> list[float]:
         """A search box query. Fails fast, with no retry: search still answers with words when Gemini is slow or busy,
         and the next search asks again."""
         prompt = (QUESTION if question else SEARCH).format(text[:TEXT_LIMIT])
-        return self._embed([prompt], timeout=8.0, retries=0)[0]
+        with ledger.soon():  # someone is waiting: the cost record is written after the reply, not before
+            return self._embed([prompt], timeout=8.0, retries=0, stage="search-query")[0]
 
-    def _embed(self, texts: list[str], timeout: float, retries: int) -> list[list[float]]:
+    def _embed(self, texts: list[str], timeout: float, retries: int, stage: str) -> list[list[float]]:
         key = self._api_key if self._api_key is not None else gemini_key()
         if not key:
             raise LLMError("Set the GEMINI_API_KEY environment variable to search by meaning.")
@@ -89,7 +92,7 @@ class Embedder:
                     for text in chunk
                 ]
             }
-            data = _request(self.url, body, {"x-goog-api-key": key}, timeout, retries)
+            data = _request(self.url, body, {"x-goog-api-key": key}, timeout, retries, cost={"stage": stage})
             embeddings = data.get("embeddings")
             if not isinstance(embeddings, list) or len(embeddings) != len(chunk):
                 raise LLMError(f"Unexpected embedding response: {str(data)[:300]}")
@@ -237,8 +240,10 @@ def answer(question: str, sources: list[dict], *, model: str | None = None, make
         llm = make(name)
         llm.timeout = ANSWER_TIMEOUT
         llm.retries, llm.rate_limit_retries, llm.max_wait = 1, 1, 3.0  # someone is waiting: one quick retry at most
+        llm.cost = {"stage": "search-answer"}
         try:
-            completion = llm.complete(ANSWER_SYSTEM, prompt, max_tokens=ANSWER_TOKENS)
+            with ledger.soon():
+                completion = llm.complete(ANSWER_SYSTEM, prompt, max_tokens=ANSWER_TOKENS)
         except LLMError as error:
             if attempt + 1 < len(models) and refused(error, name):
                 continue

@@ -49,6 +49,9 @@ class Settings:
     gpu_hours_per_month: float = 5
     # For the page's cost estimate: what an hour of the GPU job costs (L4 + 4 vCPU + 16 GiB, Singapore, Nov 2026).
     gpu_pounds_per_hour: float = 0.77
+    # Running on Cloud Run (which sets K_SERVICE), where the site's own time is billed: each stage's time is kept
+    # as a cost record.
+    cloud_run: bool = False
 
     @classmethod
     def from_env(cls) -> Settings:
@@ -71,6 +74,7 @@ class Settings:
             region=os.environ.get("VAANI_REGION", "").strip(),
             gpu_hours_per_month=_number("VAANI_GPU_HOURS_PER_MONTH", cls.gpu_hours_per_month),
             gpu_pounds_per_hour=_number("VAANI_GPU_POUNDS_PER_HOUR", cls.gpu_pounds_per_hour),
+            cloud_run=bool(os.environ.get("K_SERVICE")),
         )
         if settings.gpu_job and not (settings.project and settings.region):
             raise ValueError("VAANI_GPU_JOB needs VAANI_PROJECT and VAANI_REGION too")

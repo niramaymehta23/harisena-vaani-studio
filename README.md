@@ -60,10 +60,11 @@ The files in `examples/` are templates to copy and fill in.
 6. [Search every talk](#search-every-talk)
 7. [Use the command line](#use-the-command-line)
 8. [Translate to English and summarize (optional)](#translate-to-english-and-summarize-optional)
-9. [Troubleshooting](#troubleshooting)
-10. [Project layout](#project-layout)
-11. [For developers](#for-developers)
-12. [License and credits](#license-and-credits)
+9. [Costs](#costs)
+10. [Troubleshooting](#troubleshooting)
+11. [Project layout](#project-layout)
+12. [For developers](#for-developers)
+13. [License and credits](#license-and-credits)
 
 ## What you need
 
@@ -273,6 +274,18 @@ Tell it about your channel with plain-text files in `data/` (kept out of Git); c
 | `data/channel.md` | The channel, its audience, speakers, title style, and how names and terms are spelled. The translation uses it for spelling too, and changing it means the next translation starts again from the beginning. |
 | `data/youtube_footer.txt` | Links and standard lines added word for word to every description. |
 
+## Costs
+
+Every paid step keeps a small record of what it used: tokens or seconds. Prices aren't stored with the records, so they can be applied, and changed, whenever the records are read.
+
+| What is recorded | Where |
+| --- | --- |
+| Each Gemini call: translation, caption timing, summary, YouTube text, Gujlish, search (embeddings and answers). Tokens in and out, the model and the number of tries. | `data/usage/costs/<YYYY-MM>/`, one file per call. On the hosted site this is the storage bucket. |
+| The hosted website's working time on each stage. | The same folder, on the hosted site only. |
+| GPU transcription runs on the hosted site. | `data/usage/<YYYY-MM>/`, kept as before. |
+
+Each record is one small JSON file: the service, the time, what was used and, for a step of a talk, the run and recording it belongs to. A record never stops the step it describes: if it can't be written, the app prints one warning and carries on. The records are estimates of use, not bills: Google's billing page has the real amounts.
+
 ## Troubleshooting
 
 | Problem | Fix |
@@ -295,6 +308,7 @@ harisena-vaani-studio/
 ├── transcriber/        # all the Python code
 │   ├── speech/         #   recognising Gujarati: models, audio chunking, guards, word fixes, Gujlish
 │   ├── english/        #   Gemini: translation, summary, YouTube title and description
+│   ├── costs/          #   cost records: one small file per paid step
 │   └── files/          #   run folders and paths, subtitles, shared text helpers
 ├── web/                # the browser app (Flask server, page, styles, script)
 ├── scripts/            # command-line tools: transcribe, translate, summarize, youtube, transliterate, evaluate

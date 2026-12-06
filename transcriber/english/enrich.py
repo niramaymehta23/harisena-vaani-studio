@@ -6,6 +6,7 @@ import argparse
 import json
 from pathlib import Path
 
+from transcriber.costs import ledger
 from transcriber.english.captions import run_captions
 from transcriber.english.llm import DEFAULT_GEMINI_MODEL, GeminiLLM, LLMError
 from transcriber.english.publish_common import read_text_file
@@ -111,11 +112,13 @@ def run_stages(transcript_json: Path, args, *, translate: bool, summarize: bool,
     outputs: list[Path] = []
     label = effective_label(args)
     translated_by = None
+    tags = ledger.run_tags(transcript_json)  # each Gemini reply's cost record names its run, recording and stage
     channel, channel_path = read_text_file(getattr(args, "channel", None), "channel.md")
     if channel_path:
         print(f"Channel profile: {channel_path}", flush=True)
     if translate:
         llm = GeminiLLM(args.llm_model)
+        llm.cost = {**tags, "stage": "translation"}
         print(f"Translating with {llm.describe()}", flush=True)
         translated_by = llm.label
         paths = run_translation(
@@ -133,6 +136,7 @@ def run_stages(transcript_json: Path, args, *, translate: bool, summarize: bool,
         outputs += [paths["translation_txt"], paths["translation_srt"], paths["bilingual"], paths["translation_json"]]
         if not getattr(args, "no_captions", False) and getattr(args, "limit", None) is None:
             print("Re-breaking and timing the English captions", flush=True)
+            llm.cost = {**tags, "stage": "captions"}
             paths = run_captions(
                 transcript_json,
                 llm,
@@ -153,6 +157,7 @@ def run_stages(transcript_json: Path, args, *, translate: bool, summarize: bool,
             )
     if summarize:
         llm = summary_llm_for(args)
+        llm.cost = {**tags, "stage": "summary"}
         print(f"Summarizing with {llm.describe()}", flush=True)
         summary = run_summary(
             transcript_json,
@@ -165,6 +170,7 @@ def run_stages(transcript_json: Path, args, *, translate: bool, summarize: bool,
         outputs += [summary["summary_md"], summary["summary_json"]]
         print("Writing the YouTube title and description", flush=True)
         footer, _ = read_text_file(None, "youtube_footer.txt")
+        llm.cost = {**tags, "stage": "youtube"}
         youtube = run_youtube(transcript_json, llm, channel=channel, footer=footer, label=label)
         outputs += [youtube["youtube_md"], youtube["youtube_json"]]
         if progress:
@@ -242,6 +248,7 @@ def captions_main() -> None:
         transcript = resolve_transcript(args.transcript)
         llm = None if args.plain else GeminiLLM(args.llm_model)
         if llm:
+            llm.cost = {**ledger.run_tags(transcript), "stage": "captions"}
             llm.prepare()
             print(f"Choosing caption breaks with {llm.describe()}", flush=True)
         audio = caption_audio(transcript, args)
@@ -310,6 +317,7 @@ def youtube_main() -> None:
         channel, channel_path = read_text_file(args.channel, "channel.md")
         footer, _ = read_text_file(args.footer, "youtube_footer.txt")
         llm = GeminiLLM(args.llm_model)
+        llm.cost = {**ledger.run_tags(transcript), "stage": "youtube"}
         print(f"Writing YouTube metadata with {llm.describe()}", flush=True)
         if channel_path:
             print(f"Channel profile: {channel_path}", flush=True)

@@ -268,7 +268,12 @@ def main() -> None:
         engine = choose_engine(args.engine)
         fallback = XlitEngine() if engine.name == "gemini" and xlit_installed() else None
         progress = print_event if args.progress_json else None
-        paths = run_gujlish(resolve_transcript(args.transcript), Transliterator(engine, overrides, fallback), progress)
+        transcript = resolve_transcript(args.transcript)
+        if engine.name == "gemini":
+            from transcriber.costs import ledger
+
+            engine.llm.cost = {**ledger.run_tags(transcript), "stage": "gujlish"}
+        paths = run_gujlish(transcript, Transliterator(engine, overrides, fallback), progress)
     except STAGE_ERRORS as error:
         parser.exit(1, f"Error: {error}\n")
     print("Done:")

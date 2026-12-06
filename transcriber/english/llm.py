@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import random
 import re
@@ -23,6 +24,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import transcriber.files.storage as storage
+from transcriber.costs import ledger
 from transcriber.files.textutil import write_json
 
 try:
@@ -127,10 +129,13 @@ def _request(
     *,
     rate_limit_retries: int = RATE_LIMIT_RETRIES,
     max_wait: float = MAX_WAIT_SECONDS,
+    cost: dict | None = None,
 ) -> dict:
     """POST `payload` (GET when None) and return the JSON reply. Server errors are retried `retries` times, "slow down"
     replies up to `rate_limit_retries` times, waiting at most `max_wait` seconds between tries. Every request to
-    Gemini goes through here, so this is where the daily limit (VAANI_GEMINI_CALLS_PER_DAY) is kept."""
+    Gemini goes through here, so this is where the daily limit (VAANI_GEMINI_CALLS_PER_DAY) is kept, and where a
+    reply is written to the cost ledger when the caller passes `cost` (what the call was for: its stage, run and
+    recording)."""
     data = None if payload is None else json.dumps(payload).encode("utf-8")
     attempt = timeouts = 0
     while True:
@@ -169,7 +174,60 @@ def _request(
             raise LLMError(f"Unreadable response from {url}: {error}") from None
         if not isinstance(value, dict):
             raise LLMError(f"Unexpected response from {url}: {str(value)[:300]}")
+        if isinstance(cost, dict):
+            _keep_cost(url, payload, value, cost, attempt + 1)
         return value
+
+
+def _keep_cost(url: str, payload: object, reply: dict, cost: dict, attempts: int) -> None:
+    """Record a paid reply in the cost ledger. Google has already billed it, so nothing here may stop it being used."""
+    try:
+        model = payload.get("model") if isinstance(payload, dict) else None
+        if not isinstance(model, str) or not model:
+            found = re.search(r"/models/([^/:?]+)", url)
+            model = found.group(1) if found else None
+        ledger.keep("gemini", {**cost, "model": model, **usage_units(payload, reply), "attempts": attempts})
+    except Exception as error:  # noqa: BLE001 - a record is never worth failing a reply that has been paid for
+        ledger.record_failed("gemini", error)
+
+
+def _count(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def _texts(value: object) -> list[str]:
+    """Every text in a request: "text" values and string "content" values, at any depth."""
+    if isinstance(value, list):
+        return [text for item in value for text in _texts(item)]
+    if not isinstance(value, dict):
+        return []
+    found = []
+    for key, item in value.items():
+        if key in ("text", "content") and isinstance(item, str):
+            found.append(item)
+        else:
+            found += _texts(item)
+    return found
+
+
+def usage_units(payload: object, reply: dict) -> dict:
+    """The tokens a reply used, from its `usage` (OpenAI-compatible) or `usageMetadata` (Gemini's own API). Thinking is
+    billed as output, so output is the total less the prompt when the total is given. A reply with no counts (some
+    embedding replies) is estimated from the length of the texts sent, at about 4 characters a token."""
+    usage = reply.get("usage") if isinstance(reply.get("usage"), dict) else {}
+    native = reply.get("usageMetadata") if isinstance(reply.get("usageMetadata"), dict) else {}
+    details = usage.get("prompt_tokens_details") if isinstance(usage.get("prompt_tokens_details"), dict) else {}
+    prompt = _count(usage.get("prompt_tokens")) or _count(native.get("promptTokenCount"))
+    if not prompt:
+        characters = sum(len(text) for text in _texts(payload))
+        return {"input_tokens": math.ceil(characters / 4), "output_tokens": 0, "cached_tokens": 0, "estimated": True}
+    total = _count(usage.get("total_tokens")) or _count(native.get("totalTokenCount"))
+    output = total - prompt if total > prompt else (
+        _count(usage.get("completion_tokens"))
+        or _count(native.get("candidatesTokenCount")) + _count(native.get("thoughtsTokenCount"))
+    )  # fmt: skip
+    cached = _count(details.get("cached_tokens")) or _count(native.get("cachedContentTokenCount"))
+    return {"input_tokens": prompt, "output_tokens": output, "cached_tokens": cached, "estimated": False}
 
 
 def _message_text(content: object) -> str:
@@ -214,6 +272,7 @@ class GeminiLLM:
     # through the OpenAI-compatible endpoint it maps to thinking_level low. No temperature is sent: Google's
     # Gemini 3.8 migration notes say to remove temperature/top_p/top_k.
     extra_payload = {"reasoning_effort": "low"}
+    cost: dict | None = None  # set by the caller to record each reply in the cost ledger: its stage, run and recording
 
     def __init__(self, model: str | None = None, base_url: str | None = None, api_key: str | None = None):
         self.model = model or os.environ.get("VAANI_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL
@@ -247,7 +306,7 @@ class GeminiLLM:
         headers = {"Authorization": f"Bearer {self._api_key}"}
         data = _request(
             f"{self.base_url}/chat/completions", payload, headers, self.timeout, self.retries,
-            rate_limit_retries=self.rate_limit_retries, max_wait=self.max_wait,
+            rate_limit_retries=self.rate_limit_retries, max_wait=self.max_wait, cost=self.cost,
         )  # fmt: skip
         try:
             choice = data["choices"][0]
