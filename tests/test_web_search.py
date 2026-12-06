@@ -245,6 +245,15 @@ class TestQuestions(SearchBase):
         }])  # fmt: skip
         self.assertEqual(answers.models, ["gemini-4-hydrogen"])
 
+    def test_a_citation_opens_the_line_its_quote_is_in(self):
+        answers = FakeAnswers(json.dumps({"answer": "Sures agreed [1].", "quotes": {"1": "Yes Sures"}}))
+        self.start(embedder=FakeEmbedder(), answers=answers)
+        [cite] = self.ask("What did Sures say?")["citations"]
+        job_id = self.job_id(self.first)
+        self.assertEqual(
+            (cite["time"], cite["start"], cite["seg"], cite["link"]), ("00:05", 5.0, 1, f"#talk={job_id}&t=5")
+        )  # the second line of the passage, where those words are
+
     def test_nothing_found_asks_no_model(self):
         answers = FakeAnswers()
         self.start(embedder=FakeEmbedder(), answers=answers)

@@ -274,8 +274,9 @@ class MeaningSearchTest(unittest.TestCase):
         put(self.index, "t2", [line(0, gu="ભક્તિ", en="Devotion")], given="Second")
         self.fill()
         context = self.index.context("devotion", vector=[1, 0, 0, 0], limit=10, per_talk=4)
-        self.assertEqual(sorted(sum(1 for c in context if c["talk"] == t) for t in ("t1", "t2")), [1, 4])
-        self.assertTrue(all(c["gu"] and c["en"] for c in context))
+        found = [c for c in context if c["gu"]]  # those found bring their Gujarati; those beside them, English only
+        self.assertEqual(sorted(sum(1 for c in found if c["talk"] == t) for t in ("t1", "t2")), [1, 4])
+        self.assertTrue(all(c["en"] for c in context))
 
 
 class VectorTableTest(unittest.TestCase):

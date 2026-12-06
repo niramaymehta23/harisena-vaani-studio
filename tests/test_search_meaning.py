@@ -3,6 +3,7 @@
 The embeddings are fakes. A text "means" what its marker words say, so the tests can place a story close to the
 question, further from it, or only close once its events and its point are read together."""
 
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -176,26 +177,179 @@ class TestStoryWindows(Base):
             ["One. Second.", "One. Second. Three.", "Second. Three.", "વાત 1\nSecond."],
         )
 
-    def test_a_question_source_carries_the_english_around_it(self):
+    def test_a_question_reads_the_moments_either_side_as_their_own_sources(self):
         self.put("talk", STORY)
-        [middle] = self.index.context("precious human birth", None, limit=10, per_talk=4)  # found by its words
+        sources = self.index.context("precious human birth", None, limit=10, per_talk=4)  # found by its words
+        self.assertEqual([source["n"] for source in sources], [0, 1, 2])  # in the order they were said
         self.assertEqual(
-            middle["en"],
-            "The boy gave his gold necklace for a mango. This precious human birth is wasted on small pleasures. "
-            "Now let us sing a bhajan.",
-        )
-        self.assertEqual(middle["gu"], "આ મનુષ્ય દેહ અમૂલ્ય છે")  # the Gujarati stays its own 40 seconds
+            [source["en"] for source in sources],
+            [
+                "The boy gave his gold necklace for a mango.",
+                "This precious human birth is wasted on small pleasures.",
+                "Now let us sing a bhajan.",
+            ],
+        )  # each its own 40 seconds, so a citation opens the moment its words are in
+        self.assertEqual([source["gu"] for source in sources], ["", "આ મનુષ્ય દેહ અમૂલ્ય છે", ""])  # Gujarati: found only
+        self.assertEqual([source["start"] for source in sources], [0.0, 40.0, 80.0])
 
-    def test_a_question_reads_each_passage_s_english_once(self):
+    def test_a_question_reads_each_passage_once(self):
         english = ["We sing a bhajan.", "The bhajan was old.", "That bhajan moves us.", "The end."]
         segments = [{"start": n * 40.0, "end": n * 40.0 + 5, "text": f"વાત {n}"} for n in range(4)]
         self.put("talk", build_passages(segments, english=english))
-        sent = " ".join(source["en"] for source in self.index.context("bhajan", None, limit=10, per_talk=4))
-        self.assertEqual([sent.count(line) for line in english[:3]], [1, 1, 1])  # the three passages found
-        self.assertLessEqual(sent.count(english[3]), 1)  # in a window, or not at all
+        sources = self.index.context("bhajan", None, limit=10, per_talk=4)
+        self.assertEqual([source["n"] for source in sources], [0, 1, 2, 3])  # three found, and the one after them
+        self.assertEqual([source["en"] for source in sources], english)
+
+    def test_a_talk_s_sources_come_together_in_the_order_said(self):
+        english = ["A bhajan.", "One.", "Two.", "Three.", "Four.", "The bhajan again.", "Six."]
+        segments = [{"start": n * 40.0, "end": n * 40.0 + 5, "text": f"વાત {n}"} for n in range(7)]
+        self.put("long", build_passages(segments, english=english))
+        self.put("short", [line(0, en="A bhajan, sung once.")])
+        sources = self.index.context("bhajan", None, limit=10, per_talk=4)
+        talks = [source["talk"] for source in sources]
+        self.assertEqual(talks, sorted(talks, key=talks.index))  # a talk's sources are never split by another's
+        self.assertEqual(talks.count("short"), 1)
+        long = [source["n"] for source in sources if source["talk"] == "long"]
+        self.assertEqual(long, [0, 1, 4, 5, 6])  # both moments found, each with those either side
 
     def test_the_answer_model_is_told_stories_can_answer_a_theme(self):
         self.assertIn("without using its words", gemini.ANSWER_SYSTEM)
+
+
+def moment(number, start, seg, english, gujarati=(), talk="t1", name="Diwali"):
+    """A question source for one 40-second passage: its lines' English (and Gujarati), with where each line starts."""
+    gujarati = list(gujarati) + [""] * (len(english) - len(gujarati))
+    lines = [[seg + at, start + 12.0 * at, len(gu), 0, len(en)] for at, (gu, en) in enumerate(zip(gujarati, english))]
+    return {
+        "n": number, "talk": talk, "name": name, "kind": "line", "label": "", "time": "", "start": start, "seg": seg,
+        "gu": " ".join(filter(None, gujarati)), "en": " ".join(english), "sm": "", "lines": lines,
+    }  # fmt: skip
+
+
+CITED = [
+    moment(1, 0.0, 0, ["We sang a bhajan together."]),
+    moment(
+        2,
+        40.0,
+        3,
+        ["Then everyone laughed.", "The boy gave his gold necklace for a mango."],
+        ["પછી બધા હસ્યા", "છોકરાએ સોનાની ચેન કેરી માટે આપી"],
+    ),
+    {
+        "n": 3,
+        "talk": "t2",
+        "name": "Holi",
+        "kind": "point",
+        "label": "Story: The shawl",
+        "time": "05:00",
+        "start": 300.0,
+        "seg": 9,
+        "gu": "",
+        "en": "",
+        "sm": "Akbar asked Birbal the price of a shawl.",
+        "lines": [],
+    },  # fmt: skip
+]
+
+
+class FakeModel:
+    def __init__(self, reply):
+        self.reply, self.calls = reply, []
+
+    def complete(self, system, user, max_tokens=2048):
+        from transcriber.english.llm import Completion
+
+        self.calls.append((system, user))
+        return Completion(self.reply)
+
+
+class TestCitations(unittest.TestCase):
+    def ask(self, answer, quotes, sources=CITED):
+        model = FakeModel(json.dumps({"answer": answer, "quotes": quotes}, ensure_ascii=False))
+        result = gemini.answer("What is a human life worth?", sources, make_llm=lambda name: model)
+        return result, model
+
+    def test_a_citation_opens_the_line_its_words_are_in(self):
+        result, _ = self.ask("A boy gave a necklace for a mango [2].", {"2": "gave his gold necklace for a mango"})
+        self.assertEqual((result["answer"], result["cited"]), ("A boy gave a necklace for a mango [2].", [2]))
+        self.assertEqual(result["moments"], {2: (4, 52.0)})  # the second line of that passage, not its start
+
+    def test_a_citation_moves_to_the_source_its_words_are_in(self):
+        result, _ = self.ask("A boy gave a necklace for a mango [1].", {"1": "The boy gave his gold necklace"})
+        self.assertEqual((result["answer"], result["cited"]), ("A boy gave a necklace for a mango [2].", [2]))
+        self.assertEqual(result["moments"], {2: (4, 52.0)})
+
+    def test_two_numbers_moved_onto_one_source_are_cited_once(self):
+        result, _ = self.ask("A necklace for a mango [1][2].", {"1": "gold necklace for a mango", "2": "a mango"})
+        self.assertEqual((result["answer"], result["cited"]), ("A necklace for a mango [2].", [2]))
+
+    def test_a_gujarati_quote_opens_its_line(self):
+        result, _ = self.ask("છોકરાએ ચેન આપી [2].", {"2": "સોનાની ચેન કેરી"})
+        self.assertEqual(result["moments"], {2: (4, 52.0)})
+
+    def test_a_quote_copied_loosely_is_still_found(self):
+        result, _ = self.ask("A necklace for a mango [1].", {"1": "“the boy gave his GOLD necklace, for a mango!”"})
+        self.assertEqual((result["cited"], result["moments"]), ([2], {2: (4, 52.0)}))
+        result, _ = self.ask(
+            "A necklace [2].", {"2": "Then everyone laughed. The boy handed his gold necklace for a mango"}
+        )
+        self.assertEqual(result["moments"], {2: (3, 40.0)})  # a changed word: found by its first or last words
+
+    def test_a_quote_found_nowhere_keeps_its_citation_at_its_passage(self):
+        result, _ = self.ask("They sang [1].", {"1": "something said nowhere at all"})
+        self.assertEqual((result["answer"], result["cited"], result["moments"]), ("They sang [1].", [1], {}))
+        result, _ = self.ask("They sang [1].", {})
+        self.assertEqual((result["cited"], result["moments"]), ([1], {}))
+
+    def test_quotes_given_as_a_list_or_several_to_a_source_are_read(self):
+        result, _ = self.ask("A mango [2].", [{"n": 2, "quote": "gold necklace for a mango"}])
+        self.assertEqual(result["moments"], {2: (4, 52.0)})
+        result, _ = self.ask("A mango [2].", {"2": ["words found nowhere here", "gold necklace for a mango"]})
+        self.assertEqual(result["moments"], {2: (4, 52.0)})
+        result, _ = self.ask("A mango [2].", {"2": 7, "x": "gold necklace", "9": "gold necklace"})
+        self.assertEqual((result["cited"], result["moments"]), ([2], {}))  # nothing usable: the passage's start
+
+    def test_a_loose_or_short_quote_never_moves_a_citation(self):
+        sources = [
+            moment(1, 0.0, 0, ["Maharaj said that the mind is like a monkey."], talk="a"),
+            moment(5, 0.0, 0, ["Maharaj said this human body is a boat."], talk="b", name="Holi"),
+        ]
+        result, _ = self.ask("The body is a boat [5].", {"5": "Maharaj said that the human body is a boat"}, sources)
+        self.assertEqual((result["cited"], result["moments"]), ([5], {5: (0, 0.0)}))  # by its last words, in source 5
+        result, _ = self.ask("The mind wanders [5].", {"5": "the mind"}, sources)
+        self.assertEqual((result["cited"], result["moments"]), ([5], {}))  # two words found elsewhere move nothing
+
+    def test_a_line_is_found_by_where_the_words_are_in_the_text_itself(self):
+        sources = [moment(1, 0.0, 0, ["Oh... oh!!!   yes", "Jay Swaminarayan"])]  # folded, the first line is shorter
+        result, _ = self.ask("He greeted them [1].", {"1": "jay swaminarayan"}, sources)
+        self.assertEqual(result["moments"], {1: (1, 12.0)})
+
+    def test_a_source_s_own_quote_sets_its_line(self):
+        quotes = {"1": "Then everyone laughed. The boy", "2": "gold necklace for a mango"}
+        result, _ = self.ask("They laughed [1]. A mango [2].", quotes)
+        self.assertEqual((result["cited"], result["moments"]), ([2], {2: (4, 52.0)}))
+
+    def test_gujarati_words_with_a_zero_width_joiner_are_found(self):
+        sources = [moment(1, 0.0, 0, ["Swamiji says"], ["સ્વામી‌જી કહે છે"])]  # a zero-width non-joiner inside
+        result, _ = self.ask("સ્વામીજી કહે છે [1].", {"1": "સ્વામીજી કહે છે"}, sources)
+        self.assertEqual(result["moments"], {1: (0, 0.0)})
+        result, _ = self.ask("x [1].", {"²": "સ્વામીજી કહે", "૧": "સ્વામીજી કહે છે"}, sources)  # odd digits: no crash
+        self.assertEqual(result["cited"], [1])
+
+    def test_an_answer_without_numbers_cites_the_sources_it_quoted(self):
+        result, _ = self.ask("They sang together.", {"1": "sang a bhajan together"})
+        self.assertEqual((result["cited"], result["moments"]), ([1], {1: (0, 0.0)}))
+
+    def test_a_summary_source_keeps_its_own_time(self):
+        result, _ = self.ask("Birbal priced a shawl [3].", {"3": "the price of a shawl"})
+        self.assertEqual((result["cited"], result["moments"]), ([3], {}))
+
+    def test_the_model_quotes_what_it_cites_and_cites_the_moment_itself(self):
+        _, model = self.ask("Sang [1].", {"1": "sang a bhajan"})
+        system, user = model.calls[0]
+        self.assertIn('"quotes"', system)
+        self.assertIn("next to each other", system)
+        self.assertIn('"time"', user)
 
 
 class TestFormat(Base):

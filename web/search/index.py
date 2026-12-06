@@ -664,13 +664,16 @@ class TalkIndex:
             return {"talks": found, "total": len(ranking)}
 
     def context(self, text: str, vector=None, *, limit: int = 10, per_talk: int = 4, chars: int = 1200) -> list[dict]:
-        """The passages that best answer a question, at most `per_talk` from one talk, for a model to read.
+        """The passages a model reads to answer a question: the `limit` that best answer it, at most `per_talk` from
+        one talk, and beside each line passage found the line passages either side.
 
-        They are taken in turn from the passages closest in meaning and from the best overall, so about half are there
-        by meaning: a story that makes the question's point without its words is read, however many passages share a
-        word with the question. For a question every meaning match above the floor counts, not only those near the
-        closest. A line passage carries its English with the passages either side (up to 2 × `chars`), so the model
-        reads a story with the point it makes; each passage's English is sent once."""
+        Those found are taken in turn from the passages closest in meaning and from the best overall, so about half
+        are there by meaning: a story that makes the question's point without its words is read, however many
+        passages share a word with the question. For a question every meaning match above the floor counts, not only
+        those near the closest. The passages either side come as sources of their own, with their English only: the
+        model reads a story with the point it makes, and cites the moment its words are in. A talk's sources come
+        together, its lines in the order they were said, then its summary's; each passage comes once. A source keeps
+        its passage's `lines`, so a quote from it can be traced to its line."""
         with self.lock:
             query = self._query(text, False)
             if query is None:
@@ -693,25 +696,37 @@ class TalkIndex:
                     break
             if not chosen:
                 return []
-            ids = [row[0] for row in chosen]
-            marks = ",".join("?" * len(ids))
-            around = dict(self.db.execute(f"SELECT id, wide FROM passages WHERE id IN ({marks})", ids))
-            sources, sent = [], set()  # (talk, n) of line passages whose English is in a source already
-            for passage_id, talk_id, talk, kind, n, start, _, seg, label, gu, _, en, sm, _ in chosen:
-                english = en[:chars]
-                if around[passage_id]:
-                    window = {(talk_id, n + step) for step in (-1, 0, 1)}
-                    if (talk_id, n) in sent:
-                        english = ""  # in a neighbour's window already; its Gujarati still goes
-                    elif not window & sent:
-                        english = around[passage_id][: 2 * chars]
-                        sent |= window
-                    sent.add((talk_id, n))
-                sources.append({
-                    "talk": talk, "name": labels[talk_id][1], "kind": kind, "n": n, "start": start, "seg": seg,
-                    "label": label, "gu": gu[:chars], "en": english, "sm": sm[:chars],
-                })  # fmt: skip
+            found = {row[0] for row in chosen}
+            lines = {(row[1], row[4]) for row in chosen if row[3] == "line"}
+            beside = {(talk_id, n + step) for talk_id, n in lines for step in (-1, 1)} - lines
+            by_talk: dict[int, list] = defaultdict(list)
+            for row in chosen + [row for row in self._lines(beside) if row[11]]:  # those beside: with English only
+                by_talk[row[1]].append(row)
+            sources = []
+            for talk_id, talk_rows in by_talk.items():  # dicts keep the order talks were first found in
+                talk_rows.sort(key=lambda row: (row[3] != "line", row[4] if row[3] == "line" else 0))
+                for passage_id, _, talk, kind, n, start, _, seg, label, gu, _, en, sm, spans in talk_rows:
+                    sources.append({
+                        "talk": talk, "name": labels[talk_id][1], "kind": kind, "n": n, "start": start, "seg": seg,
+                        "label": label, "gu": gu[:chars] if passage_id in found else "", "en": en[:chars],
+                        "sm": sm[:chars], "lines": json.loads(spans) if spans else [],
+                    })  # fmt: skip
             return sources
+
+    def _lines(self, places) -> list[tuple]:
+        """The rows (as `_rows` gives them) of the line passages at `places`, (talk row id, n) pairs."""
+        wanted: dict[int, list[int]] = defaultdict(list)
+        for talk_id, n in places:
+            wanted[talk_id].append(n)
+        rows = []
+        for talk_id, numbers in wanted.items():
+            rows += self.db.execute(
+                "SELECT p.id, p.talk, t.talk, p.kind, p.n, p.start, p.stop, p.seg, p.label, p.gu, p.gl, p.en, p.sm, p.lines "
+                "FROM passages p JOIN talks t ON t.id = p.talk WHERE p.talk = ? AND p.kind = 'line' "
+                f"AND p.n IN ({','.join('?' * len(numbers))})",
+                [talk_id, *numbers],
+            ).fetchall()
+        return rows
 
     def _hit(self, row: tuple, why: list[str], query: Query) -> dict:
         _, _, _, kind, n, start, stop, seg, label, gu, gl, en, sm, lines = row

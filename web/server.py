@@ -2481,11 +2481,13 @@ def create_app(
         citations = [
             {
                 "n": n, "id": source["talk"], "title": source["title"], "name": source["file"], "kind": source["kind"],
-                "label": source["label"], "time": source["time"], "start": source["start"], "seg": source["seg"],
-                "link": search_service.link(source["talk"], source["start"]),
+                "label": source["label"], "time": search_service.clock(start), "start": start, "seg": seg,
+                "link": search_service.link(source["talk"], start),
             }
             for n in result["cited"]
             for source in [numbered[n]]
+            # the line the answer's quote from it is in, or else the start of its passage
+            for seg, start in [result.get("moments", {}).get(n, (source["seg"], source["start"]))]
         ]  # fmt: skip
         return jsonify(answer=result["answer"], citations=citations, model=result["model"], consulted=len(sources))
 
