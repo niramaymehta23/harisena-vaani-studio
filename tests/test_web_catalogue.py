@@ -376,7 +376,7 @@ class TestChangesShow(CatalogueBase):
     def test_a_load_that_races_with_a_change_is_not_kept(self):
         """A talk opened while a word fix is being saved may read the files from before the fix: that response may
         show the old words, but the cache must not keep them."""
-        self.client.post(f"/api/jobs/{self.job_id}/dismiss", json={"segment": 1, "start": 1, "end": 2, "rule": "r1"})
+        self.start()  # a server that has cached nothing, so the next open reads the files
         real = __import__("web.server", fromlist=["load_gujlish"]).load_gujlish
         fixed = []
 
@@ -421,7 +421,7 @@ class TestChangesShow(CatalogueBase):
         self.assertEqual(after, self.fresh_open(self.job_id))
 
     def test_output_that_does_not_load_is_read_again_next_time(self):
-        self.client.post(f"/api/jobs/{self.job_id}/dismiss", json={"segment": 1, "start": 1, "end": 2, "rule": "r1"})
+        self.start()  # a server that has cached nothing, so the next open reads the files
         with patch("web.server.load_gujlish", return_value=(None, "")):  # e.g. a passing storage error
             self.assertIsNone(self.open(self.job_id)["gujlish_tokens"])
         self.assertEqual(self.open(self.job_id)["gujlish_tokens"], GUJLISH)

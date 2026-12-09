@@ -17,6 +17,15 @@ let islandOpen = false, islandKey = '', islandParts = null, sourceLine = '', log
 // steps you asked to stop. Keyed by talk: names sent to the server and not yet answered, shown over what it last said.
 const seen = new Map(), starting = new Map(), stopAsked = new Set(), renaming = new Map();
 let sel = null, touched = { gu: false, latin: false }, suggestTimer = null, suggestTicket = 0, noteTimer = null;
+// Word fixes and dismissed suggestions show at once and are saved in the background, in order, one request per talk
+// at a time. outbox: by talk, its changes not yet acknowledged (see queueChange).
+// serverTalk: the talk on screen as the server last gave it; `current` is that with its waiting changes on top.
+// changesEpoch moves whenever a save is sent or answered, so a poll answer older than a save is not shown.
+const outbox = new Map();
+let serverTalk = null, changesEpoch = 0, pollAfterSave = false;
+const CHANGES_LIMIT = 50, EDIT_LIMIT = 1000, RULE_LIMIT = 200;  // web.server
+const HELD_BACK = "An earlier fix in this line wasn't saved.";  // web.server.HELD_BACK
+const LINE_CHANGED = 'This line just changed. Pick the words again.';
 // moment: a line of a talk opened from search or a link ({ id, t, summary, seg }), highlighted with a ▶. routing: a
 // link in the address bar (#search, #talk=…&t=…) is being followed, so the address stays. back: the page Search
 // was opened from, for the browser's Back button.
@@ -229,7 +238,7 @@ function dropLink() {
   if (location.hash.startsWith('#talk=')) history.replaceState(null, '', location.pathname + location.search);
 }
 function openDictionary() {
-  clearTimeout(pollTimer); closeEditor(); jobId = null; current = null; sessionStorage.removeItem('asr-job');
+  clearTimeout(pollTimer); closeEditor(); jobId = null; current = null; serverTalk = null; sessionStorage.removeItem('asr-job');
   showPage('dict'); loadDictionary();
 }
 $('open-dict').addEventListener('click', openDictionary);
@@ -291,7 +300,7 @@ function renderBusy() {
   if (card.hidden) return;
   if (upload) {
     const [label, detail] = UPLOAD_PHASES[upload.phase];
-    $('busy-label').textContent = upload.error ? 'Upload failed' : label;
+    $('busy-label').textContent = upload.error ? (upload.refused ? 'Not transcribed' : 'Upload failed') : label;
     $('busy-name').textContent = upload.name;
     $('busy-detail').textContent = upload.error || detail(upload);
     $('busy-percent').textContent = !upload.error && upload.phase === 'uploading' ? `${upload.percent}%` : '';
@@ -361,15 +370,17 @@ function loadFeed() {
     const saved = JSON.parse(sessionStorage.getItem('vaani-activity'));
     if (saved && Array.isArray(saved.items) && Number.isInteger(saved.unread)) {
       const items = saved.items.filter(item => item && KINDS.includes(item.kind) && typeof item.text === 'string'
-        && Number.isFinite(item.at) && (item.id == null || typeof item.id === 'string')).slice(0, 50);
+        && Number.isFinite(item.at) && (item.id == null || typeof item.id === 'string')
+        && (item.detail == null || typeof item.detail === 'string')).slice(0, 50);
       return { items, unread: Math.max(0, Math.min(saved.unread, items.length)) };
     }
   } catch { /* nothing saved, or storage is off */ }
   return { items: [], unread: 0 };
 }
 function saveFeed() { try { sessionStorage.setItem('vaani-activity', JSON.stringify(feed)); } catch { /* the log is only kept while the page is open */ } }
-function logActivity(kind, text, id = null) {
-  feed.items.unshift({ kind, text, id, at: Date.now() });
+// `detail`, when given, is the reason under the entry, such as why the server turned a talk down.
+function logActivity(kind, text, id = null, detail = '') {
+  feed.items.unshift({ kind, text, id, at: Date.now(), ...(detail ? { detail } : {}) });
   feed.items.length = Math.min(feed.items.length, 50);
   if ($('activity').hidden) feed.unread++;
   saveFeed(); renderActivity();
@@ -384,7 +395,9 @@ function renderActivity(read) {
     const at = new Date(item.at), stamp = el('time', '', at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
     stamp.dateTime = at.toISOString();
     const dot = el('i', 'kind-dot'); dot.setAttribute('aria-hidden', 'true');
-    body.append(dot, el('span', 'activity-text', item.text), stamp);
+    const text = el('span', 'activity-text', item.text);
+    if (item.detail) text.append(el('span', 'activity-why', item.detail));
+    body.append(dot, text, stamp);
     row.append(body);
     return row;
   });
@@ -448,7 +461,8 @@ function watchRuns() {
 // ---- One talk ----
 function select(id) {
   clearTimeout(pollTimer); closeEditor(); closeRename(false); notice('');
-  jobId = id; shown = null; current = null; renderedFor = null; sheetKey = null; summaryShown = null; stageNotice = ''; gujlishNotice = ''; sourceLine = '';
+  jobId = id; shown = null; current = null; serverTalk = null; renderedFor = null; sheetKey = null; summaryShown = null; stageNotice = ''; gujlishNotice = ''; sourceLine = '';
+  clearTimeout(noteTimer); $('edit-note').textContent = '';  // the saving mark is the talk's; its own shows when it opens
   moment = null;
   if (id) sessionStorage.setItem('asr-job', id); else sessionStorage.removeItem('asr-job');
   if (!id) { showPage('home'); renderRuns(); return; }
@@ -519,6 +533,7 @@ async function poll() {
   clearTimeout(pollTimer);
   const id = jobId;
   if (!id) return;
+  const epoch = changesEpoch;
   try {
     const response = await fetch(`/api/jobs/${id}`);
     if (signedOut(response) || jobId !== id) return;
@@ -528,6 +543,14 @@ async function poll() {
     if (!response.ok) throw new Error('Could not read progress.');
     const job = await response.json();
     if (jobId !== id) return;
+    // Read before a save was sent or answered, or while one may have been saved unanswered, it may not have the
+    // saved words (or have them twice, with the changes on their way on top): asked again once the save is in. A talk
+    // just opened is shown meanwhile, rather than "Opening…", and corrected then.
+    if (job.status === 'complete' && (changesEpoch !== epoch || unsureFor(id))) {
+      if (!unsureFor(id)) { poll(); return; }
+      pollAfterSave = true;
+      if (renderedFor === id) return;
+    }
     const naming = namingOf(id); if (naming) Object.assign(job, naming);
     for (const key of STAGE_KEYS) if (starting.has(`${id}:${key}`) && !running(job[key])) job[key] = { ...starting.get(`${id}:${key}`) };
     pollFailures = 0; shown = job;
@@ -550,7 +573,9 @@ async function poll() {
 }
 function renderResult(job) {
   const first = renderedFor !== job.id;
-  current = job; part('result');
+  const said = takeServer(job); part('result');
+  if (said.length) notice(said.join(' '));
+  if (first && pendingFor(job.id)) saveMark('Saving…');
   if (pollFailures === 0 && $('run-notice').textContent.startsWith('Reconnecting')) notice('');
   if (first) { renderedFor = job.id; view = job.translation_text ? 'translate' : 'fix'; loadCaps(); }
   if (view === 'translate' && !job.translation_text) view = 'fix';
@@ -591,48 +616,84 @@ function renderView() {
 function segmentWords(index, latin) {
   return latin ? ((current.gujlish_tokens || [])[index] || []) : words(current.segments[index].text);
 }
+let rowKeys = [];  // what each line of the sheet was drawn from, so a redraw replaces only the lines that changed
 function renderSheet() {
   const latin = Boolean(current.gujlish_tokens), english = view === 'translate';
-  const key = [current.id, current.rev, script, english ? (current.english_segments || [current.translation_text]).join('\n') : ''].join('|');
-  if (key === sheetKey) { markSelection(); markMoment(); return; }
+  const fallback = english && !current.english_segments ? current.translation_text || '' : '';
+  const key = [current.id, script, english, Boolean(current.english_segments), script !== 'gu' && latin, current.segments.length, fallback].join('|');
+  if (key === sheetKey) { patchSheet(); return; }
   sheetKey = key;
   $('editor-home').append($('editor'));  // keep the fixer while the lines are replaced
   const sheet = $('sheet');
+  rowKeys = current.segments.map((_, index) => rowKey(index));
   if (script !== 'gu' && !latin) { sheet.replaceChildren(el('p', 'muted', 'No Gujlish for this talk yet.')); closeEditor(); return; }
   const rows = [];
   current.segments.forEach((segment, index) => {
-    const gu = segmentWords(index, false);
-    if (!gu.length) return;
-    const lat = latin ? segmentWords(index, true) : [];
-    const fixed = new Map(), suggested = new Map();
-    for (const fix of segment.fixes || []) for (let i = fix.start; i < fix.end; i++) fixed.set(i, fix.heard);
-    for (const hint of segment.suggestions || []) for (let i = hint.start; i < hint.end; i++) suggested.set(i, hint);
+    const line = lineWords(index);
+    if (!line) return;
     const row = el('div', 'line'), body = el('div'); body.style.minWidth = '0';
-    const line = el('p', 'words'); line.dataset.seg = index;
-    gu.forEach((word, i) => {
-      if (i) line.append(' ');  // so selected or copied text keeps its spaces
-      const span = el('span', 'w'); span.dataset.i = i; span.tabIndex = -1; span.setAttribute('role', 'button');
-      const main = script === 'lat' ? (lat[i] || '') : word;
-      const mainNode = el('span', 'main', main);
-      if (script === 'lat' || /^[\x00-\x7f]+$/.test(main)) mainNode.classList.add('latin'); else mainNode.lang = 'gu';
-      span.append(mainNode);
-      if (script === 'both') span.append(el('span', 'sub', lat[i] || ''));
-      if (fixed.has(i)) { span.classList.add('fixed'); span.title = `Fixed · heard “${fixed.get(i)}”`; }
-      if (suggested.has(i)) { span.classList.add('suggested'); span.title = `Your dictionary suggests “${suggested.get(i).correct}” · double-click to accept or reject`; }
-      line.append(span);
-    });
     body.append(line);
-    if (english && current.english_segments) {
-      const text = current.english_segments[index];
-      if (text) body.append(el('p', 'en', text));
-    }
+    const en = lineEnglish(index); if (en) body.append(en);
     row.append(el('span', 'stamp', time(segment.start)), body); rows.push(row);
   });
-  if (english && !current.english_segments && current.translation_text) {  // an older run without per-line English
-    const row = el('div', 'line'); row.append(el('span', 'stamp', 'EN'), el('p', 'en', current.translation_text)); rows.push(row);
+  if (fallback) {  // an older run without per-line English
+    const row = el('div', 'line'); row.append(el('span', 'stamp', 'EN'), el('p', 'en', fallback)); rows.push(row);
   }
   sheet.replaceChildren(...rows);
   const first = sheet.querySelector('.w'); if (first) first.tabIndex = 0;  // one Tab stop; arrow keys move between words
+  placeEditor(); markSelection(); markMoment();
+}
+function rowKey(index) {
+  const segment = current.segments[index], english = view === 'translate' && current.english_segments;
+  return JSON.stringify([segment.start, segment.text, segment.fixes, segment.suggestions,
+    current.gujlish_tokens ? current.gujlish_tokens[index] : null, english ? english[index] : null]);
+}
+// The words of a line, one element each, with their fixed and suggested marks; null for a line without words.
+function lineWords(index) {
+  const gu = segmentWords(index, false);
+  if (!gu.length) return null;
+  const segment = current.segments[index], lat = current.gujlish_tokens ? segmentWords(index, true) : [];
+  const fixed = new Map(), suggested = new Map();
+  for (const fix of segment.fixes || []) for (let i = fix.start; i < fix.end; i++) fixed.set(i, fix.heard);
+  for (const hint of segment.suggestions || []) for (let i = hint.start; i < hint.end; i++) suggested.set(i, hint);
+  const line = el('p', 'words'); line.dataset.seg = index;
+  gu.forEach((word, i) => {
+    if (i) line.append(' ');  // so selected or copied text keeps its spaces
+    const span = el('span', 'w'); span.dataset.i = i; span.tabIndex = -1; span.setAttribute('role', 'button');
+    const main = script === 'lat' ? (lat[i] || '') : word;
+    const mainNode = el('span', 'main', main);
+    if (script === 'lat' || /^[\x00-\x7f]+$/.test(main)) mainNode.classList.add('latin'); else mainNode.lang = 'gu';
+    span.append(mainNode);
+    if (script === 'both') span.append(el('span', 'sub', lat[i] || ''));
+    if (fixed.has(i)) { span.classList.add('fixed'); span.title = `Fixed · heard “${fixed.get(i)}”`; }
+    if (suggested.has(i)) { span.classList.add('suggested'); span.title = `Your dictionary suggests “${suggested.get(i).correct}” · double-click to accept or reject`; }
+    line.append(span);
+  });
+  return line;
+}
+function lineEnglish(index) {
+  const text = view === 'translate' && current.english_segments ? current.english_segments[index] : null;
+  return text ? el('p', 'en', text) : null;
+}
+// Redraw only the lines whose words, marks or English changed. Each line's words are replaced inside its row, so the
+// fixer open under a line (and the typing in it) stays, and a focused word is focused again.
+function patchSheet() {
+  current.segments.forEach((_, index) => {
+    const key = rowKey(index);
+    if (key === rowKeys[index]) return;
+    rowKeys[index] = key;
+    const old = $('sheet').querySelector(`.words[data-seg="${index}"]`), line = lineWords(index);
+    if (!old || !line) { sheetKey = null; return; }  // a line that gained or lost all its words: drawn whole below
+    const focused = old.contains(document.activeElement) ? Number(document.activeElement.dataset.i) : null;
+    const stop = old.querySelector('.w[tabindex="0"]');
+    old.parentElement.querySelector(':scope > p.en')?.remove();
+    old.replaceWith(line);
+    const en = lineEnglish(index); if (en) line.after(en);
+    const spans = line.querySelectorAll('.w'), at = i => spans[Math.min(i, spans.length - 1)];
+    if (stop) at(Number(stop.dataset.i)).tabIndex = 0;
+    if (focused != null) focusWord(at(focused), { preventScroll: true });  // where you are reading stays
+  });
+  if (sheetKey === null) { renderSheet(); return; }
   placeEditor(); markSelection(); markMoment();
 }
 for (const button of document.querySelectorAll('.seg button[data-script]')) {
@@ -671,10 +732,10 @@ $('sheet').addEventListener('keydown', e => {
   const words = [...$('sheet').querySelectorAll('.w')], at = words.indexOf(e.target);
   focusWord(words[Math.max(0, Math.min(words.length - 1, Number.isFinite(step) ? at + step : step < 0 ? 0 : words.length - 1))]);
 });
-function focusWord(word) {
+function focusWord(word, options) {
   if (!word) return;
   for (const other of $('sheet').querySelectorAll('.w[tabindex="0"]')) other.tabIndex = -1;
-  word.tabIndex = 0; word.focus();
+  word.tabIndex = 0; word.focus(options);
 }
 $('sheet').addEventListener('mouseup', e => {
   if (e.detail > 1) return;  // a double-click is handled above
@@ -941,7 +1002,8 @@ function updateExports() {
     const row = files.dataset.row;
     files.replaceChildren(...DOWNLOADS[row].map(([kind, label]) => {
       const link = el('a', `file${has[row] ? '' : ' off'}`, `↓ ${label}`);
-      if (has[row]) link.href = `/api/jobs/${jobId}/download/${kind}`; else link.setAttribute('aria-disabled', 'true');
+      if (has[row]) { link.href = `/api/jobs/${jobId}/download/${kind}`; link.download = ''; }  // a download: the page stays
+      else link.setAttribute('aria-disabled', 'true');
       return link;
     }));
   }
@@ -1258,7 +1320,12 @@ async function addRecording(file) {
       if (signedOut(response)) return;
     }
     const data = await response.json().catch(() => ({}));
-    if (response.status !== 202) throw new Error(data.error || 'Upload failed. Please try again.');
+    // The server answered with its reason for not transcribing the talk (too long, the month's limit): say why.
+    // A busy site usually turns the upload down before this, in uploadInPieces, which still reads as an upload failure.
+    if (response.status !== 202) {
+      const reason = data.error || `The server could not start it (error ${response.status}). Please try again.`;
+      throw Object.assign(new Error(reason), { refused: Boolean(data.error) });
+    }
     if (alive()) upload = null;
     logActivity('done', `Upload finished · “${file.name}”`, data.id || null);
     uploadChanged();
@@ -1266,7 +1333,8 @@ async function addRecording(file) {
   } catch (error) {
     if (controller.signal.aborted || !alive()) return;
     upload.error = error.message || `Could not connect to ${SERVER}.`;
-    logActivity('fail', `Upload failed · “${file.name}”`);
+    upload.refused = Boolean(error.refused);
+    logActivity('fail', `${upload.refused ? 'Not transcribed' : 'Upload failed'} · “${file.name}”`, null, upload.error);
     uploadChanged();
   }
 }
@@ -1274,17 +1342,7 @@ async function addRecording(file) {
 // ---- The fixer: pick words in any script, type the right word, and save. The main box edits the script on screen;
 // the other script sits beside it, filled in as you type (Gujlish suggests Gujarati, Gujarati suggests Gujlish).
 function selectedText(latin) { return segmentWords(sel.seg, latin).slice(sel.start, sel.end).join(' '); }
-function countMatches(heard) {
-  const key = words(heard).map(wordKey);
-  let count = 0;
-  for (const segment of current.segments) {
-    const keys = words(segment.text).map(wordKey);
-    for (let i = 0; key.length && i + key.length <= keys.length;) {
-      if (key.every((part, j) => keys[i + j] === part)) { count++; i += key.length; } else i++;
-    }
-  }
-  return count;
-}
+function countMatches(heard) { return matchPlaces(current.segments, heard).length; }
 function fillEditor(keepTyped) {
   const heard = selectedText(false), heardLatin = current.gujlish_tokens ? selectedText(true) : '';
   $('ed-heard').textContent = heard; $('ed-heard-latin').textContent = heardLatin;
@@ -1345,20 +1403,10 @@ $('ed-more-toggle').addEventListener('click', () => {
 $('ed-left').addEventListener('click', () => { leaveSuggestion(); sel.start--; fillEditor(true); });
 $('ed-right').addEventListener('click', () => { leaveSuggestion(); sel.end++; fillEditor(true); });
 $('ed-remember').addEventListener('change', () => { $('ed-always-row').hidden = !$('ed-remember').checked; });
-$('ed-dismiss').addEventListener('click', async () => {
+$('ed-dismiss').addEventListener('click', () => {
   const hint = sel && sel.suggestion;
   if (!hint) return;
-  $('ed-dismiss').disabled = true; $('ed-error').textContent = '';
-  try {
-    const response = await postJson(`/api/jobs/${jobId}/dismiss`, { segment: sel.seg, start: hint.start, end: hint.end, rule: hint.rule });
-    if (signedOut(response)) return;
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) { $('ed-error').textContent = data.error || 'Could not dismiss this suggestion.'; return; }
-    closeEditor();
-    note('Kept as heard · your dictionary notes this place as one where the fix was wrong');
-    pollFailures = 0; await poll(); loadDictionary();
-  } catch { $('ed-error').textContent = `Could not reach ${SERVER}.`; }
-  finally { $('ed-dismiss').disabled = false; }
+  makeChange({ kind: 'dismiss', segment: sel.seg, start: hint.start, end: hint.end, rule: hint.rule });
 });
 // ▶ in the fixer: hear just the chosen words, cut from the recording where they are said.
 let wordAudio = null, wordTicket = 0;
@@ -1437,31 +1485,275 @@ document.addEventListener('keydown', e => {
   else if (islandOpen) { setIsland(false); $('island-tap').focus(); }
   else if (sel) closeEditor(true);
 });
-async function saveEdit() {
+function saveEdit() {
   const correct = $('ed-gu').value.trim(), latin = $('ed-latin').value.trim(), heard = selectedText(false);
   if (!correct) { $('ed-error').textContent = 'Type the correct word.'; return; }
   const heardLatin = current.gujlish_tokens ? bare(selectedText(true)) : '';
   if (correct === bare(heard) && (!latin || latin === heardLatin)) { closeEditor(); return; }
-  const body = {
-    segment: sel.seg, start: sel.start, end: sel.end, heard, correct, correct_gujlish: latin,
-    everywhere: !$('ed-all-row').hidden && $('ed-all').checked, remember: $('ed-remember').checked,
-    always: $('ed-remember').checked && $('ed-always').checked,
-  };
-  const accepted = Boolean(sel.suggestion);
-  $('ed-save').disabled = true; $('ed-error').textContent = '';
-  try {
-    const response = await postJson(`/api/jobs/${jobId}/edit`, body);
-    if (signedOut(response)) return;
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) { $('ed-error').textContent = data.error || 'Could not save this fix.'; return; }
-    const { seg, start } = sel;
-    closeEditor();
-    note(`${accepted ? 'Accepted' : 'Fixed'} ${data.replaced === 1 ? '1 place' : `${data.replaced} places`}${data.remembered ? ' · saved to your dictionary' : ''}`);
-    pollFailures = 0; await poll(); loadDictionary();
-    if (!sel) focusWord($('sheet').querySelector(`.words[data-seg="${seg}"] .w[data-i="${start}"]`));  // the sheet was redrawn
-  } catch { $('ed-error').textContent = `Could not reach ${SERVER}.`; }
-  finally { $('ed-save').disabled = false; }
+  const remember = $('ed-remember').checked, length = text => [...words(text).join(' ')].length;  // as the server counts
+  if (Math.max(length(correct), length(latin)) > EDIT_LIMIT) { $('ed-error').textContent = `Keep a fix to ${EDIT_LIMIT} characters.`; return; }
+  if (remember && Math.max([...heard].length, length(correct), length(latin)) > RULE_LIMIT) {
+    $('ed-error').textContent = `Fixes of up to ${RULE_LIMIT} characters are remembered. Untick Remember to fix a longer passage.`; return;
+  }
+  makeChange({
+    kind: 'fix', segment: sel.seg, start: sel.start, end: sel.end, heard, correct, correct_gujlish: latin,
+    everywhere: !$('ed-all-row').hidden && $('ed-all').checked, remember, always: remember && $('ed-always').checked,
+    accepted: Boolean(sel.suggestion),
+  });
 }
+
+// ---- Instant fixes: the page makes each change as the server will (web.server.make_fix and make_dismissal), shows
+// it, and saves it in the background. A change the server refuses goes back, with its reason.
+function makeChange(change) {
+  const { seg, start } = sel;
+  change.line = current.segments[change.segment].text;  // the line as seen: the server refuses it if its line differs
+  if (!applyChange(current, change)) { closeEditor(); notice(LINE_CHANGED); return; }
+  refreshTexts(current);
+  closeEditor(); renderView();
+  focusWord($('sheet').querySelector(`.words[data-seg="${seg}"] .w[data-i="${start}"]`));
+  queueChange(change);
+}
+function matchPlaces(segments, heard) {  // transcriber.speech.edits.matches: [segment, start] of each, not overlapping
+  const key = words(heard).map(wordKey), found = [];
+  segments.forEach((segment, number) => {
+    const keys = words(segment.text).map(wordKey);
+    for (let i = 0; key.length && i + key.length <= keys.length;) {
+      if (key.every((part, j) => keys[i + j] === part)) { found.push([number, i]); i += key.length; } else i++;
+    }
+  });
+  return found;
+}
+function splitEdges(token) {  // transcriber.speech.dictionary.split_edges: [leading punctuation, word, trailing]
+  const core = token.replace(EDGE, '');
+  if (!core) return ['', token, ''];
+  const at = token.indexOf(core);
+  return [token.slice(0, at), core, token.slice(at + core.length)];
+}
+function withEdges(old, now) {  // dictionary.with_edges: new words keep the punctuation around the words they replace
+  if (!old.length || !now.length) return [...now];
+  const out = [...now];
+  out[0] = splitEdges(old[0])[0] + out[0];
+  out[out.length - 1] += splitEdges(old[old.length - 1])[2];
+  return out;
+}
+function shiftMarks(segment, start, end, added) {  // dictionary.shift_fixes: marks over the replaced words go
+  const moved = added - (end - start);
+  for (const field of ['fixes', 'suggestions']) {
+    segment[field] = (segment[field] || []).flatMap(item => item.end <= start ? [item]
+      : item.start >= end ? [{ ...item, start: item.start + moved, end: item.end + moved }] : []);
+  }
+}
+// Make `change` to `talk` ({ segments, gujlish_tokens }) as the server will, noting the lines it changed in
+// change.lines. False when its words (or suggestion) are no longer there. A fix's Gujlish is the typed spelling when it
+// has a word for each word, else "…" for each until the server's arrives.
+function applyChange(talk, change) {
+  const segment = talk.segments[change.segment];
+  if (!segment) return false;
+  if (change.kind === 'dismiss') {
+    const hints = segment.suggestions || [];
+    const at = hints.findIndex(hint => hint.start === change.start && hint.end === change.end && hint.rule === change.rule);
+    if (at < 0) return false;
+    segment.suggestions = hints.filter((_, i) => i !== at);
+    change.lines = [change.segment];
+    return true;
+  }
+  const { start, end, heard } = change, tokens = words(segment.text);
+  if (!(start >= 0 && start < end && end <= tokens.length) || tokens.slice(start, end).join(' ') !== heard) return false;
+  const places = [[change.segment, start]];
+  if (change.everywhere) {
+    places.push(...matchPlaces(talk.segments, heard).filter(([n, s]) => n !== change.segment || s + end - start <= start || s >= end));
+  }
+  const now = words(change.correct), typed = words(change.correct_gujlish);
+  const latin = typed.length === now.length ? typed : now.map(() => '…');
+  places.sort((a, b) => b[0] - a[0] || b[1] - a[1]);  // right to left, so the places before stay where they are
+  for (const [number, at] of places) {
+    const line = talk.segments[number], old = words(line.text), stop = at + end - start;
+    const gujlish = talk.gujlish_tokens && talk.gujlish_tokens[number];
+    if (gujlish) gujlish.splice(at, stop - at, ...withEdges(gujlish.slice(at, stop), latin));
+    const replacement = withEdges(old.slice(at, stop), now);
+    old.splice(at, stop - at, ...replacement);
+    line.text = old.join(' ');
+    shiftMarks(line, at, stop, replacement.length);
+  }
+  change.lines = [...new Set(places.map(([number]) => number))]; change.places = places.length;
+  return true;
+}
+// The transcript and Gujlish as one text each (copy and export), as the server writes them, after changes.
+function refreshTexts(talk) {
+  talk.text = talk.segments.map(segment => (segment.text || '').trim()).filter(Boolean).join(' ') + '\n';
+  if (talk.gujlish_tokens) talk.gujlish_text = talk.gujlish_tokens.map(tokens => tokens.join(' ')).filter(Boolean).join(' ') + '\n';
+}
+function copyTalk(talk) {
+  return {
+    ...talk, segments: talk.segments.map(segment => ({ ...segment, fixes: segment.fixes || [], suggestions: segment.suggestions || [] })),
+    gujlish_tokens: talk.gujlish_tokens && talk.gujlish_tokens.map(tokens => [...tokens]),
+  };
+}
+const describeChange = (change, reason) => change.kind === 'dismiss' ? `Couldn’t dismiss the suggestion: ${reason}`
+  : `Couldn’t save “${change.heard}” → “${change.correct}”: ${reason}`;
+// `talk` as the server gave it becomes the one on screen, with the changes not yet saved on top. A change that no
+// longer applies goes, named, unless the server may have it already (sent and not yet answered). An open fixer stays
+// unless the words under it changed. Returns what to tell you.
+function takeServer(talk) {
+  const picked = sel && current ? words(current.segments[sel.seg].text).slice(sel.start, sel.end).join(' ') : null;
+  serverTalk = talk;
+  if (!talk.segments) { current = talk; return []; }
+  current = copyTalk(talk);
+  for (const key of STAGE_KEYS) if (starting.has(`${talk.id}:${key}`) && !running(current[key])) current[key] = { ...starting.get(`${talk.id}:${key}`) };
+  const box = outbox.get(talk.id), said = [];
+  if (box) box.server = talk;
+  if (box && box.waiting.length) {
+    const unsure = Math.max(box.sending, box.lost), kept = [];
+    box.waiting.forEach((change, i) => {
+      if (applyChange(current, change) || i < unsure) kept.push(change);
+      else said.push(describeChange(change, 'Its words changed before it was saved.'));
+    });
+    box.waiting = kept;
+    refreshTexts(current); watchLeaving();
+  }
+  if (picked != null) {
+    const line = current.segments[sel.seg];
+    if (!line || words(line.text).slice(sel.start, sel.end).join(' ') !== picked) { closeEditor(); said.push(LINE_CHANGED); }
+  }
+  return said;
+}
+function pendingChanges() { let count = 0; for (const box of outbox.values()) count += box.waiting.length; return count; }
+const pendingFor = id => Boolean(outbox.get(id) && outbox.get(id).waiting.length);
+// Changes on their way, or sent with no answer (the server may have saved them): the server's talk can't be shown yet.
+const unsureFor = id => Boolean(outbox.get(id) && (outbox.get(id).sending || outbox.get(id).lost));
+function saveMark(text) { clearTimeout(noteTimer); $('edit-note').textContent = text; }  // stays until replaced
+// A talk's box: `waiting`, its changes not yet acknowledged, oldest first; the first `sending` of them are in the
+// request on its way, and the first `lost` were sent with no answer back (the server may have saved them); `server`,
+// the server's copy of the talk as last known, shown or not; `timer`, a retry after `wait` ms; `note`, what the last
+// saved change says when all are in.
+function queueChange(change) {
+  const id = jobId;
+  if (!outbox.has(id)) outbox.set(id, { id, waiting: [], sending: 0, lost: 0, server: serverTalk, timer: null, wait: 0, note: '' });
+  const box = outbox.get(id);
+  box.waiting.push(change);
+  saveMark('Saving…'); watchLeaving();
+  if (!box.sending && !box.timer) sendChanges(box);
+}
+const SENT = {
+  fix: ['kind', 'segment', 'start', 'end', 'heard', 'correct', 'correct_gujlish', 'everywhere', 'remember', 'always', 'line'],
+  dismiss: ['kind', 'segment', 'start', 'end', 'rule', 'line'],
+};
+// Send the talk's oldest waiting changes (at most CHANGES_LIMIT) and take in the answer. A lost answer or a busy
+// server keeps them and tries again after 1 s, then 2, 4 and 8, then every 10 s, pausing while you are away.
+async function sendChanges(box) {
+  box.timer = null;
+  // After a lost answer exactly those changes go again, and the server may have saved them already: its lines then
+  // read as they will once these are in (the server copy with them made), whether or not the talk is still shown.
+  const batch = box.waiting.slice(0, box.lost || CHANGES_LIMIT);
+  if (!batch.length) return;
+  const expected = box.lost && box.server ? copyTalk(box.server) : null;
+  if (expected) for (const change of batch) applyChange(expected, change);
+  box.sending = batch.length; changesEpoch++;
+  let response = null, data = {};
+  try {
+    response = await postJson(`/api/jobs/${box.id}/changes`, { changes: batch.map(change => Object.fromEntries(SENT[change.kind].map(key => [key, change[key]]))) });
+    if (response.status === 401) { box.sending = 0; changesEpoch++; }  // kept, and sent with the next change made here
+    if (signedOut(response)) return;
+    data = await response.json().catch(() => ({}));
+  } catch { response = null; }
+  box.sending = 0; changesEpoch++;
+  const shownTalk = box.id === jobId && serverTalk && serverTalk.id === box.id;
+  if (!response || [429, 502, 503, 504].includes(response.status)) {
+    // Turned away (429, or the site's own 503 while the Gujlish is written, which says so): nothing saved. No answer,
+    // or the gateway's (502, 504, a 503 without the site's message): the server may have saved them.
+    if (!response || response.status === 502 || response.status === 504 || (response.status === 503 && !data.error)) box.lost = batch.length;
+    box.wait = Math.min(10000, box.wait ? box.wait * 2 : 1000);
+    if (shownTalk) saveMark(response && response.status === 503 && data.error ? data.error : 'Not saved yet · trying again');
+    box.timer = later(() => sendChanges(box), box.wait);  // while you are away it waits for you (welcomeBack)
+    if (!box.lost && pollAfterSave && box.id === jobId) { pollAfterSave = false; pollFailures = 0; poll(); }  // a step running
+    return;
+  }
+  box.wait = 0; box.lost = 0;
+  if (expected) pollAfterSave = true;  // what the lost answer would have said: the talk is read again
+  const refused = [], saved = new Set();  // [change, reason]; lines read as made by a change found saved
+  if (response.ok) {
+    const results = data.results || [], lines = new Map((data.lines || []).map(line => [line.segment, line]));
+    const same = n => ['text', 'fixes', 'suggestions'].every(key => JSON.stringify(lines.get(n)[key]) === JSON.stringify(expected.segments[n][key]));
+    batch.forEach((change, i) => {
+      const result = results[i] || { ok: false, error: 'Not saved.' };
+      if (result.ok) box.note = savedNote(change, result);
+      // Its line reads as it would with the change made: saved before. (The answer may leave out its other lines.)
+      else if (expected && lines.has(change.segment) && change.lines.every(n => !lines.has(n) || same(n))) {
+        box.note = savedNote(change, null);
+        for (const n of change.lines) if (!lines.has(n)) saved.add(n);
+      } else refused.push([change, result.error]);
+    });
+    loadDictionary();
+  } else if (response.status === 404) {
+    outbox.delete(box.id); watchLeaving();
+    if (box.id === jobId) { runs = runs.filter(run => run.id !== box.id); dropLink(); select(null); loadRuns(); }
+    return;
+  } else if (response.status >= 500) {
+    box.waiting.splice(0, batch.length);
+    const what = `Couldn’t save ${batch.length} ${batch.length === 1 ? 'fix' : 'fixes'}.`;
+    if (shownTalk) {  // a failed write may be partial: the talk is read again
+      const said = takeServer(serverTalk); renderView();
+      notice([`${what} The talk was reloaded.`, ...said].join(' '));
+      pollAfterSave = false; pollFailures = 0; poll();
+    } else logActivity('fail', `${what.slice(0, -1)} in “${talkName(box.id)}”`, box.id, 'Open the talk to see what was saved.');
+    return nextChanges(box, shownTalk);
+  } else for (const change of batch) refused.push([change, data.error || 'Could not save this fix.']);
+  box.waiting.splice(0, batch.length);
+  // Later changes picked in a refused change's lines were made on top of it: they go back with it, and so do the ones
+  // after those, picked in their lines (web.server.apply_change holds them back so within a batch).
+  const held = new Set(refused.flatMap(([change]) => change.lines || [change.segment])), kept = [];
+  for (const change of box.waiting) {
+    if (!held.has(change.segment)) { kept.push(change); continue; }
+    refused.push([change, HELD_BACK]);
+    for (const n of change.lines || [change.segment]) held.add(n);
+  }
+  box.waiting = kept;
+  const told = refused.map(([change, reason]) => describeChange(change, reason));
+  if (response.ok && box.server) {  // the server's copy with the answer's lines in, and those found saved
+    const talk = copyTalk(box.server);
+    for (const line of data.lines || []) {
+      if (!talk.segments[line.segment]) continue;
+      Object.assign(talk.segments[line.segment], { text: line.text, fixes: line.fixes, suggestions: line.suggestions });
+      if (talk.gujlish_tokens && line.gujlish) talk.gujlish_tokens[line.segment] = line.gujlish;
+    }
+    for (const n of saved) {
+      talk.segments[n] = { ...expected.segments[n] };
+      if (talk.gujlish_tokens) talk.gujlish_tokens[n] = [...expected.gujlish_tokens[n]];
+    }
+    for (const key of ['rev', 'english_stale', 'captions_stale', 'summary_stale']) if (key in data) talk[key] = data[key];
+    refreshTexts(talk);
+    box.server = talk;
+  }
+  if (shownTalk) {
+    const said = takeServer(box.server || serverTalk);
+    renderView();
+    if (told.length || said.length) notice([...told, ...said].join(' '));
+  } else if (told.length) {  // the notice shows only on the talk's page; anywhere else, the activity log keeps it
+    logActivity('fail', `Couldn’t save ${told.length === 1 ? 'a fix' : `${told.length} fixes`} in “${talkName(box.id)}”`, box.id, told.join(' '));
+  }
+  nextChanges(box, shownTalk);
+}
+function nextChanges(box, shownTalk) {
+  if (box.waiting.length) { if (shownTalk) saveMark('Saving…'); sendChanges(box); }
+  else {
+    outbox.delete(box.id); watchLeaving();
+    if (shownTalk) { if (box.note) note(`Saved · ${box.note}`); else saveMark(''); }
+  }
+  if (pollAfterSave && box.id === jobId && !unsureFor(box.id)) { pollAfterSave = false; pollFailures = 0; poll(); }
+}
+const talkName = id => displayName(runs.find(run => run.id === id)) || 'a talk';
+function savedNote(change, result) {
+  if (change.kind === 'dismiss') return 'Kept as heard · your dictionary notes this place as one where the fix was wrong';
+  const replaced = result ? result.replaced : change.places, remembered = result ? result.remembered : change.remember;
+  return `${change.accepted ? 'Accepted' : 'Fixed'} ${replaced === 1 ? '1 place' : `${replaced} places`}${remembered ? ' · saved to your dictionary' : ''}`;
+}
+// Leaving with fixes not yet saved asks first. The listener is there only meanwhile (a page with one can't be kept
+// for Back in some browsers).
+function warnBeforeLeaving(event) {
+  if (!pendingChanges()) return;
+  event.preventDefault(); event.returnValue = 'Your fixes are still being saved.';
+}
+function watchLeaving() { window[pendingChanges() ? 'addEventListener' : 'removeEventListener']('beforeunload', warnBeforeLeaving); }
 
 // ---- The dictionary ----
 async function loadDictionary() {
@@ -1559,7 +1851,7 @@ function saveSearch() {
 function openSearch() {
   if (page !== 'search') {
     back = { id: jobId, page };
-    clearTimeout(pollTimer); closeEditor(); jobId = null; current = null; sessionStorage.removeItem('asr-job');
+    clearTimeout(pollTimer); closeEditor(); jobId = null; current = null; serverTalk = null; sessionStorage.removeItem('asr-job');
     showPage('search');
     if (location.hash !== '#search') history.pushState(null, '', '#search');
     if (search.mode === 'find') runSearch(false);  // the talks may have changed since
@@ -1568,7 +1860,7 @@ function openSearch() {
 }
 // Back to Search from a moment: the results are as you left them, scrolled where you were.
 function returnToSearch() {
-  clearTimeout(pollTimer); closeEditor(); jobId = null; current = null; sessionStorage.removeItem('asr-job');
+  clearTimeout(pollTimer); closeEditor(); jobId = null; current = null; serverTalk = null; sessionStorage.removeItem('asr-job');
   const scroll = searchScroll;
   showPage('search');
   if (search.mode === 'find' && (search.loading || search.shown !== $('search-input').value.trim())) runSearch(false);
@@ -1796,6 +2088,7 @@ function welcomeBack() {
   if (napping) { napping = false; $('run-notice').textContent = $('home-notice').textContent = ''; }
   loadRuns(); loadUsage();
   if (jobId) { pollFailures = 0; poll(); }
+  for (const box of outbox.values()) if (!box.sending && !box.timer && box.waiting.length) sendChanges(box);  // paused
   if (page === 'search' && search.mode === 'find' && search.loading) runSearch(false);  // it stopped looking while idle
 }
 document.addEventListener('visibilitychange', welcomeBack);

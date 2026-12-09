@@ -385,6 +385,7 @@ a.cite:hover{background:var(--amber);color:var(--ink)}
 button.activity-row{cursor:pointer}
 button.activity-row:hover{background:var(--hover)}
 .activity-text{overflow-wrap:anywhere}
+.activity-why{display:block;margin-top:2px;font-size:13px;color:var(--muted)}
 .activity-row time{font-family:var(--mono);font-size:12px;color:var(--muted)}
 .kind-dot{width:8px;height:8px;border-radius:50%;background:var(--faint);transform:translateY(-1px)}
 .activity-item.start .kind-dot{background:var(--amber)}
