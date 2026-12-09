@@ -159,7 +159,9 @@ def local_site(test, english=False):
         (run_dir / "talk.flex.gujlish.txt").write_text(" ".join(" ".join(t) for t in TOKENS) + "\n", encoding="utf-8")
         if english:
             (run_dir / "talk.flex.en.json").write_text(json.dumps(ENGLISH, ensure_ascii=False), encoding="utf-8")
-            (run_dir / "talk.flex.en.txt").write_text("Sures came, Sures! Yes Sures Today is a talk\n", encoding="utf-8")
+            (run_dir / "talk.flex.en.txt").write_text(
+                "Sures came, Sures! Yes Sures Today is a talk\n", encoding="utf-8"
+            )
         dictionary = {"corrections": [RULE], "gujlish": {}}
         (root / "dictionary.json").write_text(json.dumps(dictionary, ensure_ascii=False), encoding="utf-8")
         for name, value in (("TRANSCRIPTS", root / "transcripts"), ("DATA", root), ("RECORDINGS", root / "recordings")):
@@ -618,7 +620,9 @@ class CompatibilityTest(unittest.TestCase):
             batch = site.tree()
         with local_site(self) as site:
             for item in ITEMS:
-                self.assertEqual(site.post("edit" if item["kind"] == "fix" else "dismiss", old_body(item)).status_code, 200)
+                self.assertEqual(
+                    site.post("edit" if item["kind"] == "fix" else "dismiss", old_body(item)).status_code, 200
+                )
             one_by_one = site.tree()
         self.assertEqual(batch, one_by_one)  # no database, edit log or other new file
         self.assertFalse([name for name in batch if name.endswith(".tmp")])

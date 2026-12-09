@@ -1028,7 +1028,10 @@ class PageSavesChangesTest(unittest.TestCase):
 
     def test_a_refused_request_drops_its_changes(self):
         # nicodeen-req: REQ-011
-        for name, reason in (("whole409", "Finish the transcript first."), ("whole400", "Send between 1 and 50 changes.")):
+        for name, reason in (
+            ("whole409", "Finish the transcript first."),
+            ("whole400", "Send between 1 and 50 changes."),
+        ):
             with self.subTest(name):
                 result = self.result(name)
                 self.assertIn(reason, result["shown"], result["errors"])

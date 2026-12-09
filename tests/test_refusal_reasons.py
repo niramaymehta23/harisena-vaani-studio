@@ -128,7 +128,9 @@ class PageRefusalTest(unittest.TestCase):
         for case, reason in (("refused", REASON), ("busy", "Another talk is being transcribed.")):
             with self.subTest(case):
                 result = self.results[case]
-                self.assertEqual(result["items"][0], {"kind": "fail", "text": "Not transcribed · “talk.mp3”", "detail": reason})
+                self.assertEqual(
+                    result["items"][0], {"kind": "fail", "text": "Not transcribed · “talk.mp3”", "detail": reason}
+                )
                 self.assertEqual((result["label"], result["cardDetail"]), ("Not transcribed", reason))
 
     def test_a_failed_upload_still_says_upload_failed(self):
@@ -145,11 +147,15 @@ class PageRefusalTest(unittest.TestCase):
         result = self.results["refused"]
         self.assertEqual(result["reasonLines"], [REASON])
         self.assertEqual(result["savedDetails"], [REASON, None])  # kept with the tab's saved log
-        self.assertEqual([item["text"] for item in result["items"]], ["Not transcribed · “talk.mp3”", "Upload started · “talk.mp3”"])
+        self.assertEqual(
+            [item["text"] for item in result["items"]], ["Not transcribed · “talk.mp3”", "Upload started · “talk.mp3”"]
+        )
 
     def test_saved_activity_keeps_its_reasons(self):
         result = self.results["saved_from_an_older_tab"]
-        self.assertEqual([item["text"] for item in result["items"]], ["Upload failed · “old.mp3”", "Not transcribed · “new.mp3”"])
+        self.assertEqual(
+            [item["text"] for item in result["items"]], ["Upload failed · “old.mp3”", "Not transcribed · “new.mp3”"]
+        )
         self.assertEqual(result["reasonLines"], [REASON])  # an entry with no reason gets no empty line
 
 

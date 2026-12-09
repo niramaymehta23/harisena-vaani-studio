@@ -824,8 +824,10 @@ ALIKE = {
         fix(0, 2, 3, "સુરેસ!", "સુરેશ", "Suresh"),
     ),
     "everywhere in any case": (
-        {"segments": [seg("Hello world"), seg("hello! HELLO there")],
-         "gujlish_tokens": [["Hello", "world"], ["hello!", "HELLO", "there"]]},
+        {
+            "segments": [seg("Hello world"), seg("hello! HELLO there")],
+            "gujlish_tokens": [["Hello", "world"], ["hello!", "HELLO", "there"]],
+        },
         fix(0, 0, 1, "Hello", "Hi", "Hi", everywhere=True),
     ),  # fmt: skip
     "everywhere for a phrase": (
@@ -1022,7 +1024,9 @@ class PageShowsChangesTest(unittest.TestCase):
             with self.subTest(moment):
                 shown = result[moment]
                 sel = shown["sel"] if isinstance(shown["sel"], dict) else {}
-                self.assertEqual({key: sel.get(key) for key in ("seg", "start", "end")}, {"seg": 1, "start": 0, "end": 1})
+                self.assertEqual(
+                    {key: sel.get(key) for key in ("seg", "start", "end")}, {"seg": 1, "start": 0, "end": 1}
+                )
                 self.assertEqual(shown["typed"], "હાં")
                 self.assertEqual(shown["fixer"], 1)
                 self.assertEqual(shown["focus"], "#ed-gu")
