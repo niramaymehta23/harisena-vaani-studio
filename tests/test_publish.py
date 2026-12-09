@@ -1,6 +1,7 @@
 """The YouTube metadata stage, with a scripted stand-in for the language model."""
 
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -87,13 +88,52 @@ class TestYouTube(RunBase):
         self.assertEqual(len(meta["titles"]), 2)
         self.assertLessEqual(len(meta["titles"][1]), 100)
         self.assertEqual([c["start"] for c in meta["chapters"]], [0.0, segments[9]["start"], segments[19]["start"]])
-        self.assertEqual(meta["hashtags"], ["#Satsang", "#Gujaratitalk", "#Four"])
+        self.assertEqual(meta["hashtags"], ["#HariPrabodham", "#Swaminarayan", "#Hindu"])  # fixed, not the model's
         self.assertEqual(meta["tags"], ["one", "two words"])
         self.assertNotIn("<", meta["description"])
         description, _ = full_description(meta, "Links: https://example.com <here>")
         self.assertIn("00:00 Start\n03:09 Middle\n06:39 End", description)
         self.assertIn("Links: https://example.com here", description)
-        self.assertTrue(description.endswith("#Satsang #Gujaratitalk #Four"))
+        self.assertTrue(description.endswith("#HariPrabodham #Swaminarayan #Hindu"))
+
+    def test_youtube_text_is_calm_with_the_three_hashtags(self):
+        # the user, 9 Dec 2026: "more natural ... more pleasant and calm"; "use only these hashtags everywhere"
+        from transcriber.english import youtube
+
+        for word in ("calm", "natural", "clickbait", "teaser"):
+            self.assertIn(word, youtube.SYSTEM)
+        prompt = youtube.build_prompt("#1 [00:00-00:20] English line 1.", 20.0, "", "")
+        self.assertNotIn('"hashtags"', youtube.SCHEMA)  # the model isn't asked for any
+        self.assertNotIn("hashtag", prompt.split("Answer with one JSON object")[0].lower())
+        meta = finalize_youtube(
+            {"titles": ["Swadharma #Shorts", "A calm title"], "hashtags": ["#Viral"]}, make_segments(3)
+        )
+        self.assertEqual(meta["titles"][0], "Swadharma")
+        self.assertEqual(meta["hashtags"], ["#HariPrabodham", "#Swaminarayan", "#Hindu"])
+        self.assertEqual(youtube.PROMPT_VERSION, "youtube-v3")
+
+    def test_youtube_description_is_whole_sentences_without_basic_definitions(self):
+        # the user, 9 Dec 2026: "punches of sentences ... hollowed out sentences that dont feel complete"; "Swamiji
+        # everyone knows, Bapa evryone know, whats a sadhu everyone knows ... this is getting too extra"
+        from transcriber.english import youtube
+
+        for words in ("whole sentences", "tagline", "honorifics", "sadhu", "who's-who", "glossary"):
+            self.assertIn(words, youtube.SYSTEM)
+        self.assertIn("style of titles and descriptions", youtube.SYSTEM)  # an older channel profile can't undo it
+        self.assertNotIn("before 'more'", youtube.SCHEMA)  # no hook in the opening lines
+        self.assertIn("whole sentences", youtube.SCHEMA)
+
+    def test_only_the_three_hashtags_reach_the_description(self):
+        meta = finalize_youtube({"titles": ["T"], "description": "A talk on seva. #Satsang #Bhakti"}, make_segments(3))
+        description, _ = full_description(meta)
+        self.assertEqual(re.findall(r"#\w+", description), ["#HariPrabodham", "#Swaminarayan", "#Hindu"])
+
+    def test_numbers_and_separators_in_titles_survive(self):
+        titles = ["Lesson #1: why we serve", "Swadharma, part #2", "Doing one's duty | #Swadharma", "#Seva"]
+        self.assertEqual(
+            finalize_youtube({"titles": titles}, make_segments(3))["titles"],
+            ["Lesson #1: why we serve", "Swadharma, part #2", "Doing one's duty", "Seva"],
+        )
 
     def test_too_few_chapters_are_left_out(self):
         meta = finalize_youtube(
@@ -106,7 +146,8 @@ class TestYouTube(RunBase):
         meta = finalize_youtube({"titles": ["T"], "description": "word " * 2000}, make_segments(3))
         description, notes = full_description(meta, "FOOTER")
         self.assertLessEqual(len(description), 5000)
-        self.assertTrue(description.endswith("FOOTER"))
+        # the hashtags always end it
+        self.assertTrue(description.endswith("FOOTER\n\n#HariPrabodham #Swaminarayan #Hindu"))
         self.assertTrue(notes)
 
     def test_run_writes_markdown_and_json(self):
