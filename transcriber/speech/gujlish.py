@@ -19,7 +19,7 @@ from threading import Lock
 
 from transcriber.files.storage import stage_paths
 from transcriber.files.subtitles import write_srt
-from transcriber.files.textutil import print_event, write_json
+from transcriber.files.textutil import print_event, write_files, write_json
 
 XLIT_REPO = "Singla0009/all-indic-transliteration"
 XLIT_REVISION = "23279e441f195f6a45296fcee84ac89b541254ff"  # weights only (no code); pinned so spellings stay stable
@@ -228,15 +228,28 @@ def gujlish_segments(segments: list[dict], transliterator: Transliterator) -> li
     return [[latin_token(token, spellings) for token in segment.get("text", "").split()] for segment in segments]
 
 
-def write_gujlish(transcript_json: Path, data: dict, tokens: list[list[str]], engine: str) -> dict[str, Path]:
+def gujlish_text(tokens: list[list[str]]) -> str:
+    """The Gujlish as one line, as its .txt file holds it."""
+    texts = (" ".join(words) for words in tokens)
+    return " ".join(text for text in texts if text) + "\n"
+
+
+def gujlish_writes(transcript_json: Path, data: dict, tokens: list[list[str]], engine: str) -> list:
+    """The writes of the Gujlish files (.json, .txt and .srt), for write_files."""
     paths = stage_paths(Path(transcript_json))
     segments = [{"start": s["start"], "end": s["end"], "tokens": t} for s, t in zip(data["segments"], tokens)]
-    write_json(
-        paths["gujlish_json"], {"kind": "gujlish", "source": data.get("source"), "engine": engine, "segments": segments}
-    )
+    content = {"kind": "gujlish", "source": data.get("source"), "engine": engine, "segments": segments}
     texts = [" ".join(words) for words in tokens]
-    paths["gujlish_txt"].write_text(" ".join(text for text in texts if text) + "\n", encoding="utf-8")
-    write_srt(paths["gujlish_srt"], [{**segment, "text": text} for segment, text in zip(segments, texts)])
+    return [
+        lambda: write_json(paths["gujlish_json"], content),
+        lambda: paths["gujlish_txt"].write_text(gujlish_text(tokens), encoding="utf-8"),
+        lambda: write_srt(paths["gujlish_srt"], [{**segment, "text": text} for segment, text in zip(segments, texts)]),
+    ]
+
+
+def write_gujlish(transcript_json: Path, data: dict, tokens: list[list[str]], engine: str) -> dict[str, Path]:
+    write_files(gujlish_writes(transcript_json, data, tokens, engine))
+    paths = stage_paths(Path(transcript_json))
     return {key: paths[key] for key in ("gujlish_txt", "gujlish_srt", "gujlish_json")}
 
 

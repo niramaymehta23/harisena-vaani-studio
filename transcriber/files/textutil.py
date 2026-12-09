@@ -56,6 +56,16 @@ def sha(value: object) -> str:
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:16]
 
 
+def write_files(writes: list, pool=None) -> list:
+    """Run `writes` (functions that each write one file): in turn, or with `pool` (a thread pool) at the same time, when
+    the futures are returned for the caller to wait for. On a storage bucket each write is a round trip."""
+    if pool is None:
+        for write in writes:
+            write()
+        return []
+    return [pool.submit(write) for write in writes]
+
+
 def write_json(path: Path, value: object) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

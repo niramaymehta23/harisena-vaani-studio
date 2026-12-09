@@ -150,22 +150,33 @@ def shift_fixes(segment: dict, start: int, end: int, added: int) -> None:
             segment.pop(field, None)
 
 
-def _keep_recent(items: list[dict], item: dict) -> list[dict]:
-    """The newest MAX_EXAMPLES of items + [item]; the audio clips of the ones dropped are deleted."""
+def _keep_recent(items: list[dict], item: dict, dropped: list[str] | None = None) -> list[dict]:
+    """The newest MAX_EXAMPLES of items + [item]; the audio clips of the ones dropped are deleted, or with `dropped`
+    their names are added to it, for the caller to delete once the dictionary is saved."""
     items = [*items, item]
     for old in items[:-MAX_EXAMPLES]:
         if old.get("clip"):
-            (clips_dir() / old["clip"]).unlink(missing_ok=True)
+            if dropped is None:
+                (clips_dir() / old["clip"]).unlink(missing_ok=True)
+            else:
+                dropped.append(old["clip"])
     return items[-MAX_EXAMPLES:]
 
 
 def remember(
-    data: dict, heard: str, correct: str, heard_gujlish: str, correct_gujlish: str, example: dict, always: bool = False
+    data: dict,
+    heard: str,
+    correct: str,
+    heard_gujlish: str,
+    correct_gujlish: str,
+    example: dict,
+    always: bool = False,
+    dropped: list[str] | None = None,
 ) -> dict:
     """Add or update a correction, and store the Gujlish spelling of each corrected word. A new correction asks
     before replacing unless `always`; `always` on an existing one switches it to always (it is never switched back
     here: that is done in the dictionary list). Returns the correction (an empty dict when only the Gujlish spelling
-    changed)."""
+    changed). `dropped`: see _keep_recent."""
     correct_words, latin_words = correct.split(), correct_gujlish.split()
     if len(correct_words) == len(latin_words):
         for word, latin in zip(correct_words, latin_words):
@@ -183,17 +194,17 @@ def remember(
     rule.update(correct=correct, correct_gujlish=correct_gujlish)
     if always:
         rule["mode"] = "always"
-    rule["examples"] = _keep_recent(rule.get("examples", []), example)
+    rule["examples"] = _keep_recent(rule.get("examples", []), example, dropped)
     return rule
 
 
-def reject(data: dict, correction: str, example: dict) -> dict:
+def reject(data: dict, correction: str, example: dict, dropped: list[str] | None = None) -> dict:
     """Record that a suggestion was wrong in this place: the speaker said the words as heard. Returns the correction,
-    or an empty dict when it no longer exists."""
+    or an empty dict when it no longer exists. `dropped`: see _keep_recent."""
     rule = next((rule for rule in data["corrections"] if rule.get("id") == correction), None)
     if rule is None:
         return {}
-    rule["rejected"] = _keep_recent(rule.get("rejected", []), example)
+    rule["rejected"] = _keep_recent(rule.get("rejected", []), example, dropped)
     return rule
 
 

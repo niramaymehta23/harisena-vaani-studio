@@ -23,7 +23,8 @@ import tempfile
 import time
 import unicodedata
 from collections import OrderedDict, deque
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from io import BytesIO
@@ -42,7 +43,7 @@ from transcriber.english.summarize import UNTITLED
 from transcriber.english.youtube import shorten
 from transcriber.files.storage import ROOT, RUN_FILE, RUN_STAMP, new_run, run_paths, stage_paths
 from transcriber.files.subtitles import to_srt
-from transcriber.files.textutil import EVENT_PREFIX, fmt_time, write_json
+from transcriber.files.textutil import EVENT_PREFIX, fmt_time, write_files, write_json
 from transcriber.speech import align
 from transcriber.speech.dictionary import (
     clip_audio,
@@ -57,8 +58,22 @@ from transcriber.speech.dictionary import (
 )
 from transcriber.speech.dictionary import load as load_dictionary
 from transcriber.speech.dictionary import save as save_dictionary
-from transcriber.speech.edits import load_gujlish, matches, replace_words, save_transcript
-from transcriber.speech.gujlish import KnownWordsOnly, Transliterator, XlitEngine, write_gujlish, xlit_installed
+from transcriber.speech.edits import (
+    gujlish_from,
+    load_gujlish,
+    matches,
+    replace_words,
+    save_transcript,
+    transcript_text,
+)
+from transcriber.speech.gujlish import (
+    KnownWordsOnly,
+    Transliterator,
+    XlitEngine,
+    gujlish_text,
+    gujlish_writes,
+    xlit_installed,
+)
 from transcriber.speech.media import INPUT_OPTIONS, ffmpeg_env
 from web import usage
 from web.cloudjobs import CloudRunJobs, RemoteRun, run_remote
@@ -101,6 +116,9 @@ EDIT_LIMIT = 1000  # characters a word fix may put in: a whole passage at most
 # characters of a fix the dictionary remembers (what was heard, and what replaces it), as many as the editor suggests
 # spellings for: every later transcription applies each one
 RULE_LIMIT = 200
+CHANGES_LIMIT = 50  # word fixes and dismissals saved together (POST /api/jobs/<id>/changes)
+CHANGED = "This part of the transcript has changed. Reload the page and try again."
+HELD_BACK = "An earlier fix in this line wasn't saved."
 # Bytes (UTF-8) in a recording's file name. Linux allows 255 a name, and the files of a talk's steps add up to 35 to
 # its stem (".<stem>.gujlish.en.captions.partial.jsonl"), and a copy's number 3 more.
 FILENAME_BYTES = 200
@@ -283,6 +301,18 @@ def probe_audio(path: Path) -> float | None:
         return duration if duration > 0 else None
     except (TypeError, ValueError):
         return None
+
+
+def spoken_length(seconds: float) -> str:
+    """A recording's length as people say it: "2 h 21 min", "2 h", "45 min" or "12 seconds". Rounded up, so a talk
+    seconds over a limit never reads as exactly the limit."""
+    if seconds < 60:
+        return f"{math.ceil(seconds)} seconds"
+    minutes = math.ceil(seconds / 60)
+    hours, minutes = divmod(minutes, 60)
+    if not hours:
+        return f"{minutes} min"
+    return f"{hours} h {minutes} min" if minutes else f"{hours} h"
 
 
 def clean_filename(name: str) -> str:
@@ -554,6 +584,18 @@ class SignInLimit:
             self.times.append(self.clock())
 
 
+# A word fix's reads and writes go to the storage at the same time: on a bucket each file is a round trip.
+FILE_POOL = ThreadPoolExecutor(max_workers=8, thread_name_prefix="asr-files")
+
+
+class Refused(Exception):
+    """A request refused as a whole: its message, and the HTTP status to answer with."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
 class ViewCache:
     """Finished talks' files (talk_files), least recently used dropped first once they pass `budget` characters.
 
@@ -586,14 +628,60 @@ class ViewCache:
                 self._drop(next(iter(self.entries)))
 
     def forget(self, key: str) -> None:
+        self.swap(key, -1, None)
+
+    def swap(self, key: str, generation: int, files: dict | None) -> None:
+        """The talk changed: raise its generation, and keep `files` (new, never the cached dict changed in place, as
+        requests may be reading it) as its files if it was still at `generation`, so nothing else changed it since
+        they were made. Otherwise, or with None, it is dropped, to be read again."""
         with self.lock:
-            self.generations[key] = self.generations.get(key, 0) + 1
+            current = self.generations.get(key, 0)
+            self.generations[key] = current + 1
             self._drop(key)
+            if files is None or current != generation or files["size"] > self.budget:
+                return
+            self.entries[key] = files
+            self.used += files["size"]
+            while self.used > self.budget:
+                self._drop(next(iter(self.entries)))
 
     def _drop(self, key: str) -> None:
         files = self.entries.pop(key, None)
         if files is not None:
             self.used -= files["size"]
+
+
+def read_if_there(path: Path) -> str | None:
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, ValueError):  # ValueError: not UTF-8
+        return None
+
+
+def view_segments(segments: list[dict]) -> list[dict]:
+    """A transcript's segments as its page shows them."""
+    return [
+        {
+            "start": s["start"],
+            "end": s["end"],
+            "text": s.get("text", ""),
+            "fixes": s.get("fixes", []),
+            "suggestions": s.get("suggestions", []),
+        }
+        for s in segments
+    ]
+
+
+def talk_rev(transcript_json: Path, with_gujlish: bool) -> str:
+    """When the transcript (and its Gujlish) were last written, for the page to tell a newer version."""
+    paths = [transcript_json, stage_paths(transcript_json)["gujlish_json"]] if with_gujlish else [transcript_json]
+    stamps = []
+    for path in paths:
+        try:
+            stamps.append(str(path.stat().st_mtime_ns))
+        except FileNotFoundError:
+            pass
+    return "-".join(stamps)
 
 
 def talk_files(job: dict, made) -> dict:
@@ -627,20 +715,10 @@ def talk_files(job: dict, made) -> dict:
     paths = stage_paths(transcript_json)
     segments = json.loads(text(transcript_json)).get("segments", [])
     gujlish = load_gujlish(paths["gujlish_json"], segments)[0] if "gujlish" in made else None
-    stamps = (stat(transcript_json), stat(paths["gujlish_json"]) if "gujlish" in made else None)
     files.update(
-        segments=[
-            {
-                "start": s["start"],
-                "end": s["end"],
-                "text": s.get("text", ""),
-                "fixes": s.get("fixes", []),
-                "suggestions": s.get("suggestions", []),
-            }
-            for s in segments
-        ],
+        segments=view_segments(segments),
         gujlish_tokens=gujlish,
-        rev="-".join(str(stamp.st_mtime_ns) for stamp in stamps if stamp),
+        rev=talk_rev(transcript_json, "gujlish" in made),
         gujlish_text=None if gujlish is None else text(paths["gujlish_txt"]),
     )
     if gujlish is not None:
@@ -652,8 +730,11 @@ def talk_files(job: dict, made) -> dict:
         english = optional(paths["translation_json"])
         if english is not None:
             # The page shows each line's English under it (None where there is none).
-            lines, stale = search_service.english_lines(segments, json.loads(english).get("segments", []))
+            english = json.loads(english).get("segments", [])
+            lines, stale = search_service.english_lines(segments, english)
             files["english"] = {"english_stale": stale, "english_segments": lines}
+            # What each English line was made from, so a word fix can tell whether the English still matches.
+            files["english_made_from"] = [{"text": s.get("text", ""), "source": s.get("source")} for s in english]
         files["captions_current"] = "captions" in made and captions_current(transcript_json)
         files["cacheable"] &= "captions" not in made or files["captions_current"]
     if "summary" in made:
@@ -744,6 +825,7 @@ def create_app(
     saving = {"dirty": False, "writing": False}
     outputs_lock = Lock()  # one run's stage outputs checked and noted at a time (note_outputs)
     views = ViewCache(VIEW_CACHE_CHARS)
+    clip_turn = Lock()  # remembered fixes' audio clips are cut one at a time: a batch could start dozens of FFmpegs
 
     # Search across all talks (web/search). The hooks below only queue work: a worker thread reads the files.
     def search_names(job: dict) -> dict:
@@ -1385,7 +1467,9 @@ def create_app(
 
     def queue_stages(job_id, keys, engine="auto"):
         token = uuid4().hex
-        with lock:
+        # The Gujlish is written from the transcript, so it is marked queued between word fixes (edit_lock): a save
+        # that found it idle has written before it starts, and later saves wait until it is written (make_changes).
+        with edit_lock if "gujlish" in keys else nullcontext(), lock:
             job = jobs[job_id]
             for key in keys:
                 tasks[(job_id, key)] = token
@@ -1905,7 +1989,11 @@ def create_app(
         try:
             duration = probe_audio(source)
             if settings.max_minutes and duration and duration > settings.max_minutes * 60:
-                raise ValueError(f"Recordings up to {round(settings.max_minutes)} minutes are accepted here.")
+                raise ValueError(
+                    f"This recording is {spoken_length(duration)} long, and recordings up to "
+                    f"{round(settings.max_minutes)} minutes are accepted here. Split it into shorter parts to "
+                    "transcribe it."
+                )
         except (ValueError, OSError, subprocess.TimeoutExpired) as error:
             if new:
                 source.unlink(missing_ok=True)
@@ -2188,68 +2276,316 @@ def create_app(
             shown, source = shown_title(job)
         return jsonify(title=shown, title_from=source)
 
+    @app.post("/api/jobs/<job_id>/changes")
+    def save_changes(job_id):
+        """Word fixes and dismissed suggestions made on the page, saved together and in order: see make_changes. The
+        answer gives each change's result, and the lines they touched as the talk now shows them."""
+        with lock:
+            find_job(job_id)
+        body = request.get_json(silent=True)
+        changes = body.get("changes") if isinstance(body, dict) else None
+        if not isinstance(changes, list) or not 1 <= len(changes) <= CHANGES_LIMIT:
+            return jsonify(error=f"Send between 1 and {CHANGES_LIMIT} changes."), 400
+        busy_answer = ("Gujlish is still being written. Your fixes will be saved when it finishes.", 503)
+        try:
+            return jsonify(make_changes(job_id, [parse_change(item) for item in changes], busy_answer))
+        except Refused as refusal:
+            return jsonify(error=str(refusal)), refusal.status
+
     @app.post("/api/jobs/<job_id>/edit")
     def edit_job(job_id):
         """Replace words in the transcript (and the same words elsewhere in it, if asked), keep the Gujlish in step,
         and remember the fix for future recordings unless told not to."""
         with lock:
-            job = dict(find_job(job_id))
-        body = request.get_json(silent=True) or {}
+            find_job(job_id)
+        return one_change(job_id, parse_fix(request.get_json(silent=True) or {}))
+
+    @app.post("/api/jobs/<job_id>/dismiss")
+    def dismiss_suggestion(job_id):
+        """Reject a dictionary suggestion in one place: the words stay as heard, and the dictionary keeps this place
+        (sentence and audio clip) as a time the fix was wrong."""
+        with lock:
+            find_job(job_id)
+        return one_change(job_id, parse_dismiss(request.get_json(silent=True) or {}))
+
+    def one_change(job_id: str, change: dict):
+        """/edit and /dismiss: one change, answered as they always were."""
+        if "error" in change:
+            return jsonify(error=change["error"]), 400
+        busy_answer = ("Gujlish is still being written. Try again in a moment.", 409)
         try:
+            (result,) = make_changes(job_id, [change], busy_answer, with_lines=False)["results"]
+        except Refused as refusal:
+            return jsonify(error=str(refusal)), refusal.status
+        if not result["ok"]:
+            return jsonify(error=result["error"]), 409
+        return jsonify({key: value for key, value in result.items() if key != "ok"})
+
+    def parse_fix(body) -> dict:
+        """A word fix as the page sends it, checked: the change for make_changes, or {"error": why not}."""
+        try:
+            if not isinstance(body, dict):
+                raise TypeError
             number, start, end = int(body["segment"]), int(body["start"]), int(body["end"])
             heard = str(body["heard"])
             correct = " ".join(str(body["correct"]).split())
             correct_gujlish = " ".join(str(body.get("correct_gujlish") or "").split())
         except (KeyError, TypeError, ValueError):
-            return jsonify(error="Choose the words to replace."), 400
+            return {"error": "Choose the words to replace."}
         if not correct:
-            return jsonify(error="Type the correct word."), 400
+            return {"error": "Type the correct word."}
         if max(len(correct), len(correct_gujlish)) > EDIT_LIMIT:
-            return jsonify(error=f"Keep a fix to {EDIT_LIMIT} characters."), 400
-        if body.get("remember", True) and max(len(heard), len(correct), len(correct_gujlish)) > RULE_LIMIT:
+            return {"error": f"Keep a fix to {EDIT_LIMIT} characters."}
+        remembered = bool(body.get("remember", True))
+        if remembered and max(len(heard), len(correct), len(correct_gujlish)) > RULE_LIMIT:
             message = f"Fixes of up to {RULE_LIMIT} characters are remembered. Untick Remember to fix a longer passage."
-            return jsonify(error=message), 400
+            return {"error": message}
+        return {
+            "kind": "fix", "segment": number, "start": start, "end": end, "heard": heard, "correct": correct,
+            "correct_gujlish": correct_gujlish, "everywhere": bool(body.get("everywhere")), "remember": remembered,
+            "always": bool(body.get("always")), "line": None,
+        }  # fmt: skip
+
+    def parse_dismiss(body) -> dict:
+        """A dismissed suggestion as the page sends it, checked (see parse_fix)."""
+        try:
+            if not isinstance(body, dict):
+                raise TypeError
+            number, start, end, rule_id = int(body["segment"]), int(body["start"]), int(body["end"]), str(body["rule"])
+        except (KeyError, TypeError, ValueError):
+            return {"error": "Choose the suggestion to dismiss."}
+        return {"kind": "dismiss", "segment": number, "start": start, "end": end, "rule": rule_id, "line": None}
+
+    def parse_change(item) -> dict:
+        """One of /changes' items: a fix or a dismissal, with `line`, the text of its line as the page saw it."""
+        kind = item.get("kind") if isinstance(item, dict) else None
+        if kind not in ("fix", "dismiss"):
+            return {"error": "Choose the words to replace."}
+        change = parse_fix(item) if kind == "fix" else parse_dismiss(item)
+        line = item.get("line")
+        if "error" in change or line is None:
+            return change
+        if not isinstance(line, str):
+            return {"error": "Choose the words to replace." if kind == "fix" else "Choose the suggestion to dismiss."}
+        return {**change, "line": line}
+
+    def make_changes(job_id: str, changes: list[dict], busy_answer: tuple[str, int], with_lines: bool = True) -> dict:
+        """Make `changes` (parse_change's) to a finished talk, in order, under one hold of edit_lock, each on the words
+        and dictionary the ones before it left. A change whose words are no longer there, or whose line the page saw
+        differently, is refused, and so are later ones in the lines it would have changed, as the page made those on
+        top of it. The talk's files are then written once, at the same time, and the dictionary after them, so a
+        failed write remembers nothing. Raises Refused for a request refused as a whole, which changes nothing:
+        `busy_answer` while the Gujlish is being written and the changes include a fix. Answers each change's result
+        and, `with_lines`, the lines they touched (changed_lines)."""
+        began = time.monotonic()
+        with lock:
+            job = dict(find_job(job_id))
         if job.get("status") != "complete" or not job.get("json"):
-            return jsonify(error="Finish the transcript first."), 409
-        if busy(job, "gujlish"):
-            return jsonify(error="Gujlish is still being written. Try again in a moment."), 409
+            raise Refused("Finish the transcript first.", 409)
         with edit_lock:
+            locked = time.monotonic()
             unless_deleted(job)
+            with lock:
+                gujlish_busy = busy(jobs.get(job_id) or job, "gujlish")
+            if gujlish_busy and any(change.get("kind") == "fix" for change in changes):
+                raise Refused(*busy_answer)
+            cached, generation = views.get(job["run_dir"])
             transcript_json = Path(job["json"])
-            data = json.loads(transcript_json.read_text(encoding="utf-8"))
-            segments = data["segments"]
-            tokens = segments[number].get("text", "").split() if 0 <= number < len(segments) else []
-            if not 0 <= start < end <= len(tokens) or " ".join(tokens[start:end]) != heard:
-                return jsonify(error="This part of the transcript has changed. Reload the page and try again."), 409
-            context, segment = segments[number]["text"], segments[number]
             paths = stage_paths(transcript_json)
-            gujlish, engine = load_gujlish(paths["gujlish_json"], segments)
-            heard_gujlish = " ".join(gujlish[number][start:end]) if gujlish else ""
-            places = [(number, start)]
-            if body.get("everywhere"):
-                size = end - start
-                places += [(n, s) for n, s in matches(segments, heard) if n != number or s + size <= start or s >= end]
-            dictionary = load_dictionary()
-            latin = replace_words(
-                segments, gujlish, places, end - start, correct, correct_gujlish, transliterator(dictionary["gujlish"])
+            reads = [
+                FILE_POOL.submit(transcript_json.read_text, encoding="utf-8"),
+                FILE_POOL.submit(read_if_there, paths["gujlish_json"]),
+                FILE_POOL.submit(load_dictionary),
+            ]
+            data = json.loads(reads[0].result())
+            gujlish, engine = gujlish_from(reads[1].result(), data["segments"])
+            dictionary = reads[2].result()
+            read = time.monotonic()
+            talk = {"data": data, "gujlish": gujlish, "dictionary": dictionary, "json": transcript_json, "job": job}
+            # The lines changed, those held back by a refused change, whether a fix or the dictionary changed, the
+            # audio clips the dictionary's new examples name, and those of examples it no longer keeps.
+            outcome = {"changed": set(), "held": set(), "fixed": False, "dictionary": False, "clips": [], "dropped": []}
+            results = [apply_change(talk, change, outcome) for change in changes]
+            applied = time.monotonic()
+            if outcome["changed"]:
+                write_changes(talk, outcome, engine)
+                if trusted:
+                    try:
+                        after = files_after(cached, talk)
+                    except Exception as error:  # saved all the same: the talk is read again next time
+                        print(f"word changes saved · the talk is read again next time: {error!r}", flush=True)
+                        after = None
+                    views.swap(job["run_dir"], generation, after)
+            written = time.monotonic()
+            answer = {"results": results, **(changed_lines(job, talk, outcome) if with_lines else {})}
+            saved = sum(result["ok"] for result in results)
+            print(
+                f"word changes saved · {saved} saved, {len(results) - saved} refused · read {read - locked:.2f} s · "
+                f"apply {applied - read:.2f} s · write {written - applied:.2f} s · total {time.monotonic() - began:.2f} s",
+                flush=True,
             )
+        kept = named_clips(dictionary)
+        for clip in outcome["clips"]:  # those still kept: a later change may have dropped an earlier one's example
+            if clip[-1].name in kept:
+                Thread(target=cut_clip, args=clip, daemon=True).start()
+        return answer
+
+    def named_clips(dictionary: dict) -> set:
+        return {example.get("clip") for rule in dictionary["corrections"]
+                for example in (*rule.get("examples", []), *rule.get("rejected", []))}  # fmt: skip
+
+    def cut_clip(*clip) -> None:
+        """Cut a new example's clip, one at a time. A later save may drop the example while it waits its turn or is
+        being cut (and delete its clip before there is one): the dictionary is read again after, and a clip it no
+        longer names goes."""
+        with clip_turn:
+            save_clip(*clip)
+        try:
+            if clip[-1].name not in named_clips(load_dictionary()):
+                clip[-1].unlink(missing_ok=True)
+        except OSError:  # unread: the clip stays, unused
+            pass
+
+    def changed_lines(job: dict, talk: dict, outcome: dict) -> dict:
+        """The lines the changes touched, with `rev` and the stale flags, as the talk's next GET shows them. Should the
+        talk's files not read (when they weren't in memory), the lines are what was just written."""
+        segments = talk["data"]["segments"]
+        with lock:
+            state = {key: stage_view(jobs.get(job["id"]) or job, key) for key in STAGES}
+        try:
+            view = transcript_view(finished_files(job, state), state)
+        except (OSError, ValueError):
+            view = {"segments": view_segments(segments), "gujlish_tokens": talk["gujlish"]}
+        tokens = view["gujlish_tokens"]
+        lines = [
+            {
+                "segment": number,
+                **{key: view["segments"][number][key] for key in ("text", "fixes", "suggestions")},
+                "gujlish": None if tokens is None else tokens[number],
+            }
+            for number in sorted(outcome["changed"] | outcome["held"])
+            if 0 <= number < len(segments)
+        ]
+        flags = {key: view[key] for key in ("rev", "english_stale", "captions_stale", "summary_stale") if key in view}
+        return {"lines": lines, **flags}
+
+    def apply_change(talk: dict, change: dict, outcome: dict) -> dict:
+        """Make one change to the talk in memory (make_changes), noting what it changed in `outcome`; its result."""
+        if "error" in change:
+            return {"ok": False, "error": change["error"]}
+        segments = talk["data"]["segments"]
+        number = change["segment"]
+        segment = segments[number] if 0 <= number < len(segments) else None
+        if number in outcome["held"]:
+            result = HELD_BACK
+        elif segment is None or change["line"] not in (None, segment.get("text", "")):
+            result = CHANGED
+        else:
+            result = (make_fix if change["kind"] == "fix" else make_dismissal)(talk, change, outcome)
+        if isinstance(result, dict):
+            return result
+        outcome["held"].add(number)
+        if change["kind"] == "fix" and change["everywhere"]:
+            outcome["held"].update(n for n, _ in matches(segments, change["heard"]))
+        return {"ok": False, "error": result}
+
+    def make_fix(talk: dict, change: dict, outcome: dict) -> dict | str:
+        """Replace the words (everywhere, if asked), keep the Gujlish in step, and remember the fix unless told not to.
+        Its result, or why it can't be made."""
+        segments, gujlish, dictionary = talk["data"]["segments"], talk["gujlish"], talk["dictionary"]
+        number, start, end, heard = change["segment"], change["start"], change["end"], change["heard"]
+        segment = segments[number]
+        tokens = segment.get("text", "").split()
+        if not 0 <= start < end <= len(tokens) or " ".join(tokens[start:end]) != heard:
+            return CHANGED
+        context = segment["text"]
+        heard_gujlish = " ".join(gujlish[number][start:end]) if gujlish else ""
+        places = [(number, start)]
+        if change["everywhere"]:
+            size = end - start
+            places += [(n, s) for n, s in matches(segments, heard) if n != number or s + size <= start or s >= end]
+        # The transliterator is made for each fix: it holds the spellings the fixes before it remembered.
+        words = transliterator(dictionary["gujlish"])
+        correct = change["correct"]
+        latin = replace_words(segments, gujlish, places, end - start, correct, change["correct_gujlish"], words)
+        if change["remember"]:
+            example = evidence(talk["data"], talk["json"], segment, context, start)
+            latin = " ".join(latin)
+            rule = remember(
+                dictionary, heard, correct, heard_gujlish, latin, example, change["always"], outcome["dropped"]
+            )
+            outcome["clips"] += [clip for clip in [keep_clip(talk["job"], rule, example)] if clip]
+            outcome["dictionary"] = True
+        outcome["changed"].update(n for n, _ in places)
+        outcome["fixed"] = True
+        return {"ok": True, "replaced": len(places), "remembered": change["remember"]}
+
+    def make_dismissal(talk: dict, change: dict, outcome: dict) -> dict | str:
+        """Drop the suggestion, and keep this place in the dictionary as a time it was wrong. Its result, or why not."""
+        segment = talk["data"]["segments"][change["segment"]]
+        suggestions = segment.get("suggestions", [])
+        place = (change["start"], change["end"], change["rule"])
+        found = next((s for s in suggestions if (s["start"], s["end"], s.get("rule")) == place), None)
+        if found is None:
+            return CHANGED
+        suggestions.remove(found)
+        if not suggestions:
+            segment.pop("suggestions", None)
+        example = evidence(talk["data"], talk["json"], segment, segment.get("text", ""), change["start"])
+        rule = reject(talk["dictionary"], change["rule"], example, outcome["dropped"])
+        if rule:
+            outcome["clips"] += [clip for clip in [keep_clip(talk["job"], rule, example)] if clip]
+            outcome["dictionary"] = True
+        outcome["changed"].add(change["segment"])
+        return {"ok": True, "dismissed": True}
+
+    def write_changes(talk: dict, outcome: dict, engine: str) -> None:
+        """Write the talk's changed files at the same time, then the dictionary if a change added to it, and delete the
+        clips of examples it dropped. Every write ends before this returns; the first that failed is raised then, and
+        the talk is read again next time."""
+        job, transcript_json = talk["job"], talk["json"]
+        futures = []
+        try:
             try:
-                save_transcript(transcript_json, data)
-                if gujlish is not None:
-                    write_gujlish(transcript_json, data, gujlish, engine)
+                futures += save_transcript(transcript_json, talk["data"], FILE_POOL)
+                if outcome["fixed"] and talk["gujlish"] is not None:
+                    writes = gujlish_writes(transcript_json, talk["data"], talk["gujlish"], engine)
+                    futures += write_files(writes, FILE_POOL)
             finally:
-                views.forget(job["run_dir"])  # also after a write that failed partway
-                searcher.touch(job_id)
-            clip = None
-            if body.get("remember", True):
-                example = evidence(data, transcript_json, segment, context, start)
-                always = bool(body.get("always"))
-                rule = remember(dictionary, heard, correct, heard_gujlish, " ".join(latin), example, always)
-                clip = keep_clip(job, rule, example)
-                save_dictionary(dictionary)
-        if clip:
-            Thread(target=save_clip, args=clip, daemon=True).start()
-        return jsonify(replaced=len(places), remembered=bool(body.get("remember", True)))
+                wait(futures)
+            for future in futures:
+                future.result()
+            if outcome["dictionary"]:
+                save_dictionary(talk["dictionary"])
+                for name in outcome["dropped"]:  # only now: had the dictionary not been saved, it would still name them
+                    (clips_dir() / name).unlink(missing_ok=True)
+        except BaseException:
+            views.forget(job["run_dir"])  # also after a write that failed partway
+            raise
+        finally:
+            searcher.touch(job["id"])
+
+    def files_after(cached: dict | None, talk: dict) -> dict | None:
+        """The talk's files for the cache after a save (talk_files, made from what was just written and the cached
+        files for the rest), or None to read them again: when it was not cached, or its Gujlish didn't load."""
+        gujlish = talk["gujlish"]
+        if cached is None or (cached["gujlish_tokens"] is None) != (gujlish is None):
+            return None
+        segments = talk["data"]["segments"]
+        files = {**cached, "text": transcript_text(segments) + "\n", "segments": view_segments(segments)}
+        files["rev"] = talk_rev(talk["json"], gujlish is not None)
+        if gujlish is not None:
+            files.update(gujlish_tokens=gujlish, gujlish_text=gujlish_text(gujlish))
+        if "english_made_from" in cached:
+            lines, stale = search_service.english_lines(segments, cached["english_made_from"])
+            files["english"] = {"english_stale": stale, "english_segments": lines}
+
+        def characters(entry):  # what changes in the size talk_files counts: the transcript (twice) and its Gujlish
+            tokens = entry["gujlish_tokens"] or []
+            return 2 * len(entry["text"]) + len(entry["gujlish_text"] or "") + sum(len(t) for ts in tokens for t in ts)
+
+        files["size"] = cached["size"] - characters(cached) + characters(files)
+        return files
 
     def unless_deleted(job: dict) -> None:
         """404 when the talk was deleted after the request found it. The caller holds edit_lock, which a delete takes
@@ -2277,50 +2613,6 @@ def create_app(
             return None
         example["clip"] = f"{rule['id']}-{uuid4().hex[:6]}.ogg"
         return recording, example["start"], example["end"], clips_dir() / example["clip"]
-
-    @app.post("/api/jobs/<job_id>/dismiss")
-    def dismiss_suggestion(job_id):
-        """Reject a dictionary suggestion in one place: the words stay as heard, and the dictionary keeps this place
-        (sentence and audio clip) as a time the fix was wrong."""
-        with lock:
-            job = dict(find_job(job_id))
-        body = request.get_json(silent=True) or {}
-        try:
-            number, start, end, rule_id = int(body["segment"]), int(body["start"]), int(body["end"]), str(body["rule"])
-        except (KeyError, TypeError, ValueError):
-            return jsonify(error="Choose the suggestion to dismiss."), 400
-        if job.get("status") != "complete" or not job.get("json"):
-            return jsonify(error="Finish the transcript first."), 409
-        clip = None
-        with edit_lock:
-            unless_deleted(job)
-            transcript_json = Path(job["json"])
-            data = json.loads(transcript_json.read_text(encoding="utf-8"))
-            segments = data["segments"]
-            segment = segments[number] if 0 <= number < len(segments) else {}
-            suggestions = segment.get("suggestions", [])
-            found = next(
-                (s for s in suggestions if (s["start"], s["end"], s.get("rule")) == (start, end, rule_id)), None
-            )
-            if found is None:
-                return jsonify(error="This part of the transcript has changed. Reload the page and try again."), 409
-            suggestions.remove(found)
-            if not suggestions:
-                segment.pop("suggestions", None)
-            try:
-                save_transcript(transcript_json, data)
-            finally:
-                views.forget(job["run_dir"])  # also after a write that failed partway
-                searcher.touch(job_id)
-            dictionary = load_dictionary()
-            example = evidence(data, transcript_json, segment, segment.get("text", ""), start)
-            rule = reject(dictionary, rule_id, example)
-            if rule:
-                clip = keep_clip(job, rule, example)
-                save_dictionary(dictionary)
-        if clip:
-            Thread(target=save_clip, args=clip, daemon=True).start()
-        return jsonify(dismissed=True)
 
     def line_word_times(transcript_json: Path, segment: dict, recording: Path) -> list[dict] | None:
         """When each word of a transcript line is said: from the caption step's alignment, else by aligning the line
