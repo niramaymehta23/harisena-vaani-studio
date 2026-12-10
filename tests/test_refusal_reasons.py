@@ -54,7 +54,8 @@ function block(start) {  // a multi-line constant, from its first line to its cl
   return src.slice(at, src.indexOf('\n};', at) + 3);
 }
 const line = re => src.split('\n').filter(l => re.test(l)).join('\n');
-const consts = [line(/^const (ACTIVE|KINDS|el) /), block('const UPLOAD_PHASES = {')].join('\n');
+const consts = [line(/^const (ACTIVE|KINDS|el|uploads|shownUploads|sendingNow|failedLabel|refusal|runPercent|reading|RUN_LABELS|keep|takingBack) /),
+  block('const needSignIn = '), block('const UPLOAD_PHASES = {'), 'let uploadCount = 0, keeping = true;'].join('\n');
 function node(tag) {
   return { tag, className: '', textContent: '', hidden: false, dataset: {}, attrs: {}, children: [],
            append(...kids) { this.children.push(...kids); }, replaceChildren(...kids) { this.children = kids; },
@@ -68,16 +69,17 @@ async function scenario(s) {
   const sessionStorage = { store: {}, getItem(key) { return this.store[key] ?? null; }, setItem(key, value) { this.store[key] = value; } };
   if (s.saved) sessionStorage.setItem('vaani-activity', JSON.stringify(s.saved));
   const HOSTED = true, MAX_UPLOAD_MB = 300, SERVER = 'the server';
-  let runs = [], upload = null, page = 'home';
+  let runs = [], page = 'home';
   const mb = size => `${size} bytes`, signedOut = () => false, uploadChanged = () => {}, loadRuns = async () => {};
   const select = () => {}, ask = async () => null, modalClosed = async () => {}, closePop = () => {};
   const renderPhases = () => {}, drawWave = () => {}, displayName = run => run.name;
+  const forgetUpload = () => {}, FormData = class { append() {} };
   const fingerprintOf = async () => null;  // no copy check: straight to the upload
-  const uploadInPieces = async () => { if (s.sendFails) throw new Error(s.sendFails); return 'abc123'; };
+  const sendFile = async () => { if (s.sendFails) throw new Error(s.sendFails); return 'abc123'; };
   const fetch = async (url) => ({ ok: false, status: s.status, json: async () => s.reply });
-  eval(consts + '\n' + ['loadFeed', 'saveFeed', 'logActivity', 'renderActivity', 'renderBusy', 'addRecording'].map(grab).join('\n'));
+  eval(consts + '\n' + ['loadFeed', 'saveFeed', 'logActivity', 'renderActivity', 'renderBusy', 'line', 'addRecordings', 'sendRecording', 'checkCopy', 'startTalk'].map(grab).join('\n'));
   const feed = loadFeed();
-  if (s.file) await addRecording({ name: s.file, size: 1000 });
+  if (s.file) await addRecordings([{ name: s.file, size: 1000 }]);
   renderBusy(); renderActivity();
   const saved = JSON.parse(sessionStorage.getItem('vaani-activity') || '{"items": []}');
   return {
@@ -97,7 +99,7 @@ async function scenario(s) {
 
 CASES = {
     "refused": {"file": "talk.mp3", "status": 400, "reply": {"error": REASON}},
-    "busy": {"file": "talk.mp3", "status": 429, "reply": {"error": "Another talk is being transcribed."}},
+    "full": {"file": "talk.mp3", "status": 429, "reply": {"error": "This month's GPU limit is used up."}},
     "send_failed": {"file": "talk.mp3", "sendFails": "Lost the connection to the server during upload."},
     "no_reason": {"file": "talk.mp3", "status": 502, "reply": {}},
     "saved_from_an_older_tab": {
@@ -125,7 +127,7 @@ class PageRefusalTest(unittest.TestCase):
         cls.results = json.loads(result.stdout)
 
     def test_a_turned_down_talk_says_why(self):
-        for case, reason in (("refused", REASON), ("busy", "Another talk is being transcribed.")):
+        for case, reason in (("refused", REASON), ("full", "This month's GPU limit is used up.")):
             with self.subTest(case):
                 result = self.results[case]
                 self.assertEqual(

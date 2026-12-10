@@ -37,10 +37,15 @@ def fingerprints() -> dict[str, str]:
         for file in files:
             if file.name.startswith(".") or not file.is_file():
                 continue
-            stat = file.stat()
             entry = index.get(file.name)
-            if not entry or (entry.get("size"), entry.get("mtime_ns")) != (stat.st_size, stat.st_mtime_ns):
-                entry = {"sha256": fingerprint(file), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            try:
+                stat = file.stat()
+                if not entry or (entry.get("size"), entry.get("mtime_ns")) != (stat.st_size, stat.st_mtime_ns):
+                    entry = {"sha256": fingerprint(file), "size": stat.st_size, "mtime_ns": stat.st_mtime_ns}
+            except OSError:
+                if file.exists():
+                    raise
+                continue  # deleted with its talk, or a copy merged away, since the folder was listed
             current[file.name] = entry
         if current != index:
             write_json(path, current)

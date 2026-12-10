@@ -1,13 +1,16 @@
-"""Adding a recording: the file in pieces or whole, reusing a stored copy of the same audio, and starting its run."""
+"""Adding a recording: its file straight to the storage bucket, in pieces through this site or whole, reusing a stored
+copy of the same audio, and starting its run."""
 
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock
 from uuid import uuid4
@@ -19,21 +22,34 @@ from transcriber.files.storage import RUN_FILE, new_run
 from transcriber.files.textutil import write_json
 from transcriber.speech.media import INPUT_OPTIONS, ffmpeg_env
 from web.names import clean_filename, shown_title, spoken_length
-from web.parts import HEX_ID, Part, get, post, put
+from web.parts import HEX_ID, Part, delete, get, post, put
 from web.recordings import FINGERPRINT, fingerprint
 from web.recordings import find as find_recording
 from web.runfiles import LEFTOVER_SECONDS, run_id, started
-from web.transcriptions import BUSY_MESSAGE, GPU_LIMIT_MESSAGE
 
 UPLOAD_CHUNK_BYTES = 8 * 1024**2  # Cloud Run caps a request body at 32 MiB, so large files arrive in pieces
 UPLOADS_FOLDER = "vaani-uploads"  # in the temporary folder (local disk, not the mounted bucket): see private_folder
 NO_LINKS = getattr(os, "O_NOFOLLOW", 0)  # an open that fails on a link instead of following it
-# Cloud Run's temporary folder is memory, so what waits there is limited. A browser sends one recording at a time:
-# it keeps at most this many uploads open, its oldest making way (an upload cancelled leaves its pieces behind).
-OPEN_UPLOADS_PER_BROWSER = 3
+ARRIVALS_FOLDER = "uploads"  # in the storage, beside the recordings: files sent straight to the bucket wait there
+# A page sends three recordings at a time. A browser keeps at most this many uploads open (two pages' worth), its oldest
+# making way: a page that was closed leaves its uploads behind.
+OPEN_UPLOADS_PER_BROWSER = 6
 OPEN_UPLOADS = 20  # on the whole site
-UPLOADS_BUDGET = 2  # and all of them together at most this many times the upload limit
+UPLOADS_BUDGET = 2  # Cloud Run's temporary folder is memory: the most pieces waiting there, in times the upload limit
+DIRECT_SECONDS = 6 * 3600  # an upload to the bucket still not finished after this is forgotten
+ARRIVAL_SECONDS = 10  # how long a file the bucket says is complete may take to show up in the mounted folder
+CONTENT_TYPE = re.compile(r"[\w.+-]{1,60}/[\w.+-]{1,60}", re.ASCII)
 UPLOADS_FULL = "Too many recordings are being sent to this site just now. Try again in a few minutes."
+NOT_FINISHED = "The upload did not finish. Please try again."
+
+
+@dataclass
+class Direct:
+    """One upload going straight to the bucket (web/bucket.py)."""
+
+    size: int
+    opened: float
+    session: str = ""  # the address it is sent to, once the bucket has given one
 
 
 def probe_audio(path: Path) -> float | None:
@@ -97,17 +113,18 @@ def plain_file(path: Path) -> bool:
 
 
 def browser_tag() -> str:
-    """A per-browser id kept in the signed session cookie, so that only the browser sending a recording in pieces
-    can add to it. Talks themselves are everyone's: on a site with a password, being signed in is the account."""
+    """A per-browser id kept in the signed session cookie, so that only the browser sending a recording can add to it
+    and claim it. Made when the page opens (Access.index). Talks themselves are everyone's: on a site with a password,
+    being signed in is the account."""
     if "visitor" not in session:
         session.permanent = True
         session["visitor"] = uuid4().hex
     return hashlib.sha256(session["visitor"].encode()).hexdigest()[:32]
 
 
-def store_upload(upload, partial, filename) -> tuple[Path, bool, str]:
+def store_upload(upload, partial, filename, arrived=False) -> tuple[Path, bool, str]:
     """Save an uploaded recording, or reuse the stored copy of the same audio. Returns the file, whether it is
-    new, and its fingerprint."""
+    new, and its fingerprint. A file that `arrived` is in the storage already, so it is moved, not copied."""
     if partial is not None:
         sha = fingerprint(partial)
         same = find_recording(sha)
@@ -122,13 +139,20 @@ def store_upload(upload, partial, filename) -> tuple[Path, bool, str]:
             with source.open("xb") as target:
                 if upload:
                     upload.save(target)
-                else:
+                elif not arrived:
                     with partial.open("rb") as handle:
                         shutil.copyfileobj(handle, target, 1024**2)
             break
         except FileExistsError:
             source = base.with_name(f"{base.stem}-{suffix}{base.suffix}")
             suffix += 1
+    if arrived:
+        try:
+            os.replace(partial, source)  # over the empty file made above, which kept the name for it
+        except OSError:
+            source.unlink(missing_ok=True)
+            raise
+        return source, True, sha
     if partial is not None:
         partial.unlink(missing_ok=True)
         return source, True, sha
@@ -141,13 +165,19 @@ def store_upload(upload, partial, filename) -> tuple[Path, bool, str]:
 
 
 class Uploads(Part):
-    """Adding recordings."""
+    """Adding recordings. With a bucket the page sends each file straight to it; without one, or when the bucket can't
+    be reached, in pieces through this site. Either way the file is named after its browser (browser_tag) and its
+    upload, and becomes a talk with POST /api/jobs."""
 
-    def __init__(self, site):
+    def __init__(self, site, bucket=None):
         super().__init__(site)
+        self.bucket = bucket
         self.uploads_dir: Path | None = None  # where pieces of uploads wait (upload_folder), made at the first upload
         self.uploads_lock = Lock()
-        self.pieces_lock = Lock()  # the waiting pieces are checked and added to one request at a time
+        self.pieces_lock = Lock()  # the waiting uploads are checked and added to one request at a time
+        # File name -> an upload going to the bucket. A restart forgets them: a file that has arrived is still found by
+        # its name, and one under way starts over.
+        self.direct: dict[str, Direct] = {}
 
     def upload_folder(self) -> Path:
         with self.uploads_lock:
@@ -155,31 +185,97 @@ class Uploads(Part):
                 self.uploads_dir = private_folder(Path(tempfile.gettempdir()) / UPLOADS_FOLDER)
             return self.uploads_dir
 
-    def upload_path(self, upload_id: str) -> Path:
+    def arrivals(self) -> Path:
+        """Where the bucket's uploads/ folder is mounted."""
+        return storage.RECORDINGS.parent / ARRIVALS_FOLDER
+
+    def file_name(self, upload_id: str) -> str:
         if not HEX_ID.fullmatch(upload_id):
             abort(404)
-        return self.upload_folder() / f"{browser_tag()}-{upload_id}.part"
+        return f"{browser_tag()}-{upload_id}.part"
+
+    def upload_path(self, upload_id: str) -> Path:
+        return self.upload_folder() / self.file_name(upload_id)
+
+    def too_large(self):
+        return jsonify(error=f"This file exceeds the {round(self.settings.max_upload_mb)} MB upload limit."), 413
 
     @post("/api/uploads")
     def start_upload(self):
-        if self.settings.hosted:  # said before the file is sent, not after
-            with self.lock:
-                full = self.site.transcriptions.site_busy()
-            if full:
-                return jsonify(error=BUSY_MESSAGE), 429
+        """Open an upload. A page that says the file's size gets an address in the bucket to send it to, when there is
+        one; otherwise it sends the file here in pieces."""
+        reason = self.site.transcriptions.gpu_limit()
+        if reason:  # said before the file is sent, not after
+            return jsonify(error=reason), 429
+        asked = request.get_json(silent=True)
+        size, kind = (asked.get("size"), asked.get("type")) if isinstance(asked, dict) else (None, None)
+        direct = self.bucket is not None and type(size) is int and size > 0
+        if direct and size > self.settings.max_upload_mb * 1024**2:
+            return self.too_large()
         self.drop_stale_uploads()
         upload_id = uuid4().hex
-        mine = f"{browser_tag()}-"
+        path = self.upload_path(upload_id)
         with self.pieces_lock:
-            waiting = sorted(self.waiting_pieces(), key=lambda piece: piece[1])  # oldest first
-            own = [path for path, _, _ in waiting if path.name.startswith(mine)]
-            for path in own[: max(0, len(own) - OPEN_UPLOADS_PER_BROWSER + 1)]:
-                path.unlink(missing_ok=True)
-                waiting = [piece for piece in waiting if piece[0] != path]
-            if len(waiting) >= OPEN_UPLOADS:
-                return jsonify(error=UPLOADS_FULL), 429
-            os.close(os.open(self.upload_path(upload_id), os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_LINKS, 0o600))
+            ended, full = self.make_room()
+            if not full and direct:
+                self.direct[path.name] = Direct(size, time.time())
+            elif not full:
+                self.open_pieces(path)
+        self.end_sessions(ended)
+        if full:
+            return jsonify(error=UPLOADS_FULL), 429
+        session = self.open_session(path.name, size, kind) if direct else ""
+        if session:
+            return jsonify(id=upload_id, url=session), 201
+        if direct:
+            self.open_pieces(path)
         return jsonify(id=upload_id), 201
+
+    def make_room(self) -> tuple[list[Direct], bool]:
+        """Drop this browser's oldest uploads past its share. Returns those that were going to the bucket, for
+        end_sessions, and whether the site has no room for one more. The caller holds pieces_lock."""
+        mine = f"{browser_tag()}-"
+        waiting = [(changed, path.name, path) for path, changed, _ in self.waiting_pieces()]
+        waiting += [(upload.opened, name, None) for name, upload in self.direct.items()]
+        own = sorted(entry for entry in waiting if entry[1].startswith(mine))
+        dropped = own[: max(0, len(own) - OPEN_UPLOADS_PER_BROWSER + 1)]
+        for _, _, path in dropped:
+            if path:
+                path.unlink(missing_ok=True)
+        ended = [self.direct.pop(name) for _, name, path in dropped if not path]
+        return ended, len(waiting) - len(dropped) >= OPEN_UPLOADS
+
+    @staticmethod
+    def open_pieces(path: Path) -> None:
+        """The empty file the pieces of an upload are added to."""
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NO_LINKS, 0o600))
+
+    def open_session(self, name: str, size: int, kind) -> str:
+        """The bucket's address for the upload `name`, or "" when the bucket gives none: it then goes in pieces."""
+        if not isinstance(kind, str) or not CONTENT_TYPE.fullmatch(kind):
+            kind = "application/octet-stream"
+        try:
+            self.arrivals().mkdir(parents=True, exist_ok=True)  # so the mount shows what arrives in it
+            address = f"{ARRIVALS_FOLDER}/{name}"
+            session = self.bucket.open_session(address, size, kind, request.headers.get("Origin", ""))
+        except (OSError, ValueError, KeyError) as error:
+            print(f"Could not open an upload to the bucket ({error}); it goes through this site.", flush=True)
+            session = ""
+        with self.pieces_lock:
+            if not session:
+                self.direct.pop(name, None)
+            elif name in self.direct:  # else it made way for a newer one meanwhile
+                self.direct[name].session = session
+        return session
+
+    def end_sessions(self, uploads: list[Direct]) -> None:
+        """End uploads to the bucket nobody waits for any more. One that can't be ended just expires, unfinished."""
+        for upload in uploads:
+            if upload.session:
+                try:
+                    self.bucket.cancel(upload.session)
+                except OSError:
+                    pass
 
     def waiting_pieces(self) -> list[tuple[Path, float, int]]:
         """The pieces of uploads waiting: each file, when it was last added to, and its size."""
@@ -193,22 +289,74 @@ class Uploads(Part):
         return found
 
     def drop_stale_uploads(self) -> None:
-        """Remove pieces of uploads that stopped coming in an hour ago. On Cloud Run this folder is in memory, and the
-        retention sweep, which also clears it, is off when recordings are kept."""
-        cutoff = time.time() - LEFTOVER_SECONDS
-        for path in self.upload_folder().glob("*.part"):
+        """Remove the files of uploads that stopped coming in, or arrived and were never claimed, an hour ago. On Cloud
+        Run the pieces are in memory, and the retention sweep, which also clears both folders, is off when recordings
+        are kept."""
+        now = time.time()
+        for path in [*self.upload_folder().glob("*.part"), *self.arrivals().glob("*.part")]:
             try:
-                if path.stat().st_mtime < cutoff:
+                if path.stat().st_mtime < now - LEFTOVER_SECONDS:
                     path.unlink(missing_ok=True)
             except OSError:
                 pass  # finished or removed meanwhile
+        with self.pieces_lock:
+            old = [name for name, upload in self.direct.items() if upload.opened < now - DIRECT_SECONDS]
+            ended = [self.direct.pop(name) for name in old]
+        self.end_sessions(ended)
+
+    @get("/api/uploads/<upload_id>")
+    def upload_status(self, upload_id):
+        """How much of a file sent to the bucket has arrived, so after a lost connection the page sends only the rest."""
+        name = self.file_name(upload_id)
+        upload, path = self.direct.get(name), self.arrivals() / name
+        if upload and upload.session:
+            try:
+                received = self.bucket.received(upload.session, upload.size)
+                return jsonify(received=received, complete=received == upload.size)
+            except OSError as error:
+                print(f"Could not ask the bucket about an upload ({error}).", flush=True)
+        if plain_file(path):
+            return jsonify(received=path.stat().st_size, complete=True)
+        if upload:
+            return jsonify(error="The upload could not be checked just now. Try again."), 503
+        abort(404)
+
+    @delete("/api/uploads/<upload_id>")
+    def cancel_upload(self, upload_id):
+        self.discard(upload_id)
+        return jsonify(removed=True)
+
+    def discard(self, upload_id: str) -> None:
+        """Drop an upload of this browser, whatever has arrived of it."""
+        name = self.file_name(upload_id)
+        with self.pieces_lock:
+            upload = self.direct.pop(name, None)
+        self.end_sessions([upload] if upload else [])
+        for folder in (self.upload_folder(), self.arrivals()):
+            (folder / name).unlink(missing_ok=True)
+
+    def arrived(self, name: str) -> Path | None:
+        """The file sent to the bucket as `name`, once all of it is there. The mount can take a few seconds to show a
+        file it was asked about just before it arrived."""
+        path, upload = self.arrivals() / name, self.direct.get(name)
+        deadline = time.monotonic() + ARRIVAL_SECONDS
+        while not plain_file(path):
+            if not upload or not upload.session or time.monotonic() >= deadline:
+                return None
+            try:
+                if self.bucket.received(upload.session, upload.size) < upload.size:
+                    return None
+            except OSError:
+                return None
+            time.sleep(1)
+        return path if not upload or path.stat().st_size == upload.size else None
 
     @put("/api/uploads/<upload_id>")
     def upload_chunk(self, upload_id):
         """Append one piece. `offset` must equal the bytes received so far, so a resent piece is never doubled."""
         path = self.upload_path(upload_id)
         limit = self.settings.max_upload_mb * 1024**2
-        too_large = jsonify(error=f"This file exceeds the {round(self.settings.max_upload_mb)} MB upload limit."), 413
+        too_large = self.too_large()
         if (request.content_length or 0) > UPLOAD_CHUNK_BYTES:  # said before it is read
             path.unlink(missing_ok=True)
             return too_large
@@ -253,9 +401,9 @@ class Uploads(Part):
         upload, upload_id = request.files.get("audio"), request.form.get("upload_id")
 
         def refuse(message, status=400):
-            """Turn the request down, removing the file it sent in pieces: to try again, the browser sends it again."""
+            """Turn the request down, removing the file it sent: to try again, the browser sends it again."""
             if upload_id and not upload and HEX_ID.fullmatch(upload_id):
-                self.upload_path(upload_id).unlink(missing_ok=True)
+                self.discard(upload_id)
             return jsonify(error=message), status
 
         known = request.form.get("fingerprint", "")  # a recording already stored: nothing was uploaded
@@ -267,16 +415,20 @@ class Uploads(Part):
         filename = clean_filename(name)
         if not filename:
             return refuse("Choose a file with a valid filename.")
-        if self.site.transcriptions.gpu_limit_reached():
-            return refuse(GPU_LIMIT_MESSAGE.format(hours=self.settings.gpu_hours_per_month), 429)
-        if not self.site.transcriptions.take_the_place():
-            return refuse(BUSY_MESSAGE, 429)
-        partial = self.upload_path(upload_id) if upload_id and not upload else None
+        reason = self.site.transcriptions.gpu_limit()
+        if reason:
+            return refuse(reason, 429)
+        partial, arrived = self.upload_path(upload_id) if upload_id and not upload else None, False
         if partial is not None and not plain_file(partial):
-            return jsonify(error="The upload did not finish. Please try again."), 400
+            name, arrived = partial.name, True
+            partial = self.arrived(name)
+            if partial is None:
+                return refuse(NOT_FINISHED)
+            with self.pieces_lock:
+                self.direct.pop(name, None)  # all of it is here, and it becomes a talk now
         storage.RECORDINGS.mkdir(parents=True, exist_ok=True)
         if upload or partial is not None:
-            source, new, sha = store_upload(upload, partial, filename)
+            source, new, sha = store_upload(upload, partial, filename, arrived)
         else:
             source, new, sha = find_recording(known) if FINGERPRINT.fullmatch(known) else None, False, known
             if source is None:

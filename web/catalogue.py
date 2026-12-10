@@ -34,6 +34,7 @@ from web.workers import STAGES
 CATALOGUE_FILE = ".catalogue.json"  # every run, in the transcripts folder (Catalogue)
 # A catalogue file of any other version is rebuilt from the run folders. Version 2 added the talks' names.
 CATALOGUE_VERSION = 2
+WRITE_WAITS = (0.2, 1)  # seconds before a RUN_FILE the storage did not take is written again
 # What the catalogue keeps of each run as it is, besides its paths and the fields catalogue_entry() adds.
 CATALOGUE_FIELDS = ("name", "model", "mode", "status", "progress", "message", "duration", "processed", "size")
 CATALOGUE_FIELDS += ("sha256", "started")
@@ -163,6 +164,17 @@ class Catalogue(Part):
             found.append(job)
         return found
 
+    def write_run_file(self, run_dir, meta: dict) -> None:
+        """A write the storage did not take is tried again: a GPU job whose name isn't kept is started twice after a
+        restart."""
+        for wait in (*WRITE_WAITS, None):
+            try:
+                return write_json(Path(run_dir) / RUN_FILE, meta)
+            except OSError:
+                if wait is None:
+                    raise
+                time.sleep(wait)
+
     def update_meta(self, run_dir, change) -> bool:
         """Read the run's RUN_FILE, let `change` edit it, write it back; False when skipped because the run is being
         deleted, its folder is gone, or its RUN_FILE is there but can't be read just now (written back from nothing,
@@ -175,7 +187,7 @@ class Catalogue(Part):
             if meta is None:
                 return False
             change(meta)
-            write_json(Path(run_dir) / RUN_FILE, meta)
+            self.write_run_file(run_dir, meta)
             changed = self.follow_meta(run_dir, meta)
         if changed:
             self.save_catalogue()

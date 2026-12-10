@@ -40,17 +40,23 @@ def record(execution: str, started: float, ended: float, *, step: str = "transcr
     return path
 
 
+def month_runs(month: str | None = None) -> dict[str, float]:
+    """The seconds each job execution of the month (UTC, default this one) has used, by its short name."""
+    month = month or month_of(datetime.now(timezone.utc).timestamp())
+    runs = {}
+    for path in sorted((usage_dir() / month).glob("*.json")):
+        try:
+            runs[path.stem] = float(json.loads(path.read_text(encoding="utf-8")).get("seconds", 0))
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue
+    return runs
+
+
 def month_total(month: str | None = None) -> dict:
     """{"month", "seconds", "runs"} for the month (UTC), default this one."""
     month = month or month_of(datetime.now(timezone.utc).timestamp())
-    seconds, runs = 0.0, 0
-    for path in sorted((usage_dir() / month).glob("*.json")):
-        try:
-            seconds += float(json.loads(path.read_text(encoding="utf-8")).get("seconds", 0))
-            runs += 1
-        except (OSError, ValueError, TypeError, AttributeError):
-            continue
-    return {"month": month, "seconds": round(seconds), "runs": runs}
+    runs = month_runs(month)
+    return {"month": month, "seconds": round(sum(runs.values())), "runs": len(runs)}
 
 
 def summary(cap_hours: float, pounds_per_hour: float) -> dict:

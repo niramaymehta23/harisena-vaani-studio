@@ -5,6 +5,7 @@ from threading import Lock
 from flask import Flask
 
 from web.access import Access
+from web.bucket import Bucket
 from web.catalogue import Catalogue
 from web.cloudjobs import CloudRunJobs
 from web.dictionary_pages import DictionaryPages
@@ -18,12 +19,16 @@ from web.talks import Talks
 from web.transcriptions import Transcriptions
 from web.upkeep import Upkeep
 from web.uploads import Uploads
+from web.wakeups import WakeUps
 
 
 class Site:
     """What the parts share (web/parts.py has the order its locks are taken in), and the parts themselves."""
 
-    def __init__(self, app: Flask, settings: Settings, executor=None, gpu_jobs=None, embedder=None, answer_llm=None):
+    def __init__(
+        self, app: Flask, settings: Settings, executor=None, *, gpu_jobs=None, bucket=None, wake_tasks=None,
+        embedder=None, answer_llm=None,
+    ):  # fmt: skip
         self.app, self.settings = app, settings
         # Hosted with a GPU job: transcription runs there and this website needs no GPU (web/cloudjobs.py).
         if gpu_jobs is None and settings.gpu_job:
@@ -43,8 +48,9 @@ class Site:
         self.catalogue = Catalogue(self)
         self.steps = Steps(self, executor)
         self.transcriptions = Transcriptions(self, executor)
+        self.wakeups = WakeUps(self, wake_tasks)
         self.upkeep = Upkeep(self)
-        self.uploads = Uploads(self)
+        self.uploads = Uploads(self, bucket or (Bucket(settings.bucket) if settings.bucket else None))
         self.talks = Talks(self)
         self.fixes = Fixes(self)
         self.listening = Listening(self)
@@ -53,6 +59,6 @@ class Site:
         self.access = Access(self)
         self.searcher = self.searching.index()
         self.parts = (
-            self.access, self.catalogue, self.upkeep, self.talks, self.uploads, self.transcriptions, self.steps,
-            self.fixes, self.listening, self.dictionary_pages, self.searching,
+            self.access, self.catalogue, self.upkeep, self.talks, self.uploads, self.transcriptions, self.wakeups,
+            self.steps, self.fixes, self.listening, self.dictionary_pages, self.searching,
         )  # fmt: skip

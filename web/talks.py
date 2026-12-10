@@ -27,9 +27,11 @@ class Talks(Part):
         with self.lock:
             job = dict(self.site.catalogue.find_job(job_id))
             if job["status"] == "queued" and job.get("seq"):
-                job["ahead"] = sum(
+                before = sum(
                     1 for other in self.jobs.values() if other["status"] in ACTIVE and other.get("seq", 0) < job["seq"]
                 )
+                # How many have to end before this one starts: with three places, one when three are before it.
+                job["ahead"] = max(0, before - self.site.transcriptions.places + 1)
         # The catalogue's own fields stay on the server, so the page sees the same fields as before it existed.
         hidden = {"source", "run_dir", "txt", "json", "seq", "done", "unsettled", "auto_title", *STAGES}
         result = {k: v for k, v in job.items() if k not in hidden}

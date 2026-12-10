@@ -14,49 +14,52 @@ from web.server import create_app
 from web.settings import Settings
 
 TALK = "0" * 32  # a talk nobody has
-WITHOUT_SIGN_IN = {"login": 200, "health": 200}  # answered to everyone; "static" too
+WITHOUT_SIGN_IN = {"login": 200, "health": 200, "wake": 403}  # answered to everyone; "static" too
 # Every address: methods, endpoint, and the answer to an empty request from someone signed in, about a talk that isn't
 # there. An answer is its status and its JSON error, or None where it has none.
 NO_TALK = (404, None)
 WORDS = "Choose the words to play."
-ADDRESSES = {
-    "/": ("GET", "index", (200, None)),
-    "/api/ask": ("POST", "ask_endpoint", (400, "Type a question.")),
-    "/api/capabilities": ("GET", "capabilities", (200, None)),
-    "/api/dictionary": ("GET", "dictionary_entries", (200, None)),
-    "/api/dictionary/forget": ("POST", "dictionary_forget", NO_TALK),
-    "/api/dictionary/mode": ("POST", "dictionary_mode", NO_TALK),
-    "/api/history": ("GET", "history", (200, None)),
-    "/api/jobs": ("POST", "create_job", (400, "Choose an audio file first.")),
-    "/api/jobs/<job_id>": ("GET", "job_status", NO_TALK),
-    "/api/jobs/<job_id>/captions": ("POST", "captions_job", NO_TALK),
-    "/api/jobs/<job_id>/changes": ("POST", "save_changes", NO_TALK),
-    "/api/jobs/<job_id>/delete": ("POST", "delete_job", NO_TALK),
-    "/api/jobs/<job_id>/dismiss": ("POST", "dismiss_suggestion", NO_TALK),
-    "/api/jobs/<job_id>/download/<kind>": ("GET", "download", NO_TALK),
-    "/api/jobs/<job_id>/edit": ("POST", "edit_job", NO_TALK),
-    "/api/jobs/<job_id>/english": ("POST", "english_job", NO_TALK),
-    "/api/jobs/<job_id>/gujlish": ("POST", "gujlish_job", NO_TALK),
-    "/api/jobs/<job_id>/moment": ("GET", "moment_audio", NO_TALK),
-    "/api/jobs/<job_id>/pause": ("POST", "pause_job", NO_TALK),
-    "/api/jobs/<job_id>/rename": ("POST", "rename_job", (400, "Type a name for this talk.")),
-    "/api/jobs/<job_id>/resume": ("POST", "resume_job", NO_TALK),
-    "/api/jobs/<job_id>/retry": ("POST", "resume_job", NO_TALK),
-    "/api/jobs/<job_id>/stop": ("POST", "stop_stage", (400, "Choose a step to stop.")),
-    "/api/jobs/<job_id>/summarize": ("POST", "summarize_job", NO_TALK),
-    "/api/jobs/<job_id>/translate": ("POST", "translate_job", NO_TALK),
-    "/api/jobs/<job_id>/word-audio": ("GET", "word_audio", NO_TALK),
-    "/api/recordings/<sha>": ("GET", "recording_status", (200, None)),
-    "/api/search": ("GET", "search_endpoint", (200, None)),
-    "/api/transliterate": ("GET", "transliterate_text", (400, None)),
-    "/api/uploads": ("POST", "start_upload", (201, None)),
-    "/api/uploads/<upload_id>": ("PUT", "upload_chunk", NO_TALK),
-    "/api/usage": ("GET", "gpu_usage", (200, None)),
-    "/health": ("GET", "health", (200, None)),
-    "/login": ("GET POST", "login", (401, None)),
-    "/logout": ("POST", "logout", (302, None)),
-    "/static/<path:filename>": ("GET", "static", NO_TALK),
-}
+ADDRESSES = [
+    ("/", "GET", "index", (200, None)),
+    ("/api/ask", "POST", "ask_endpoint", (400, "Type a question.")),
+    ("/api/capabilities", "GET", "capabilities", (200, None)),
+    ("/api/dictionary", "GET", "dictionary_entries", (200, None)),
+    ("/api/dictionary/forget", "POST", "dictionary_forget", NO_TALK),
+    ("/api/dictionary/mode", "POST", "dictionary_mode", NO_TALK),
+    ("/api/history", "GET", "history", (200, None)),
+    ("/api/jobs", "POST", "create_job", (400, "Choose an audio file first.")),
+    ("/api/jobs/<job_id>", "GET", "job_status", NO_TALK),
+    ("/api/jobs/<job_id>/captions", "POST", "captions_job", NO_TALK),
+    ("/api/jobs/<job_id>/changes", "POST", "save_changes", NO_TALK),
+    ("/api/jobs/<job_id>/delete", "POST", "delete_job", NO_TALK),
+    ("/api/jobs/<job_id>/dismiss", "POST", "dismiss_suggestion", NO_TALK),
+    ("/api/jobs/<job_id>/download/<kind>", "GET", "download", NO_TALK),
+    ("/api/jobs/<job_id>/edit", "POST", "edit_job", NO_TALK),
+    ("/api/jobs/<job_id>/english", "POST", "english_job", NO_TALK),
+    ("/api/jobs/<job_id>/gujlish", "POST", "gujlish_job", NO_TALK),
+    ("/api/jobs/<job_id>/moment", "GET", "moment_audio", NO_TALK),
+    ("/api/jobs/<job_id>/pause", "POST", "pause_job", NO_TALK),
+    ("/api/jobs/<job_id>/rename", "POST", "rename_job", (400, "Type a name for this talk.")),
+    ("/api/jobs/<job_id>/resume", "POST", "resume_job", NO_TALK),
+    ("/api/jobs/<job_id>/retry", "POST", "resume_job", NO_TALK),
+    ("/api/jobs/<job_id>/stop", "POST", "stop_stage", (400, "Choose a step to stop.")),
+    ("/api/jobs/<job_id>/summarize", "POST", "summarize_job", NO_TALK),
+    ("/api/jobs/<job_id>/translate", "POST", "translate_job", NO_TALK),
+    ("/api/jobs/<job_id>/word-audio", "GET", "word_audio", NO_TALK),
+    ("/api/recordings/<sha>", "GET", "recording_status", (200, None)),
+    ("/api/search", "GET", "search_endpoint", (200, None)),
+    ("/api/transliterate", "GET", "transliterate_text", (400, None)),
+    ("/api/uploads", "POST", "start_upload", (201, None)),
+    ("/api/uploads/<upload_id>", "DELETE", "cancel_upload", (200, None)),
+    ("/api/uploads/<upload_id>", "GET", "upload_status", NO_TALK),
+    ("/api/uploads/<upload_id>", "PUT", "upload_chunk", NO_TALK),
+    ("/api/usage", "GET", "gpu_usage", (200, None)),
+    ("/api/wake/<job_id>", "POST", "wake", (403, "Not a wake-up this site booked.")),
+    ("/health", "GET", "health", (200, None)),
+    ("/login", "GET POST", "login", (401, None)),
+    ("/logout", "POST", "logout", (302, None)),
+    ("/static/<path:filename>", "GET", "static", NO_TALK),
+]
 
 
 class TestSiteShape(unittest.TestCase):
@@ -86,15 +89,14 @@ class TestSiteShape(unittest.TestCase):
         return client.open(path, method=method, base_url="https://localhost")
 
     def test_every_address_is_where_it_was(self):
-        found = {}
-        for rule in self.app.url_map.iter_rules():
-            methods = " ".join(sorted(rule.methods - {"HEAD", "OPTIONS"}))
-            self.assertNotIn(rule.rule, found)
-            found[rule.rule] = (methods, rule.endpoint)
-        self.assertEqual(found, {rule: answer[:2] for rule, answer in ADDRESSES.items()})
+        found = [
+            (rule.rule, " ".join(sorted(rule.methods - {"HEAD", "OPTIONS"})), rule.endpoint)
+            for rule in self.app.url_map.iter_rules()
+        ]
+        self.assertEqual(sorted(found), sorted(address[:3] for address in ADDRESSES))
 
     def test_a_visitor_without_the_password_gets_nothing(self):
-        for rule, (methods, endpoint, _) in ADDRESSES.items():
+        for rule, methods, endpoint, _ in ADDRESSES:
             for method in methods.split():
                 with self.subTest(rule=rule, method=method):
                     response = self.ask(self.app.test_client(), method, rule)
@@ -113,8 +115,8 @@ class TestSiteShape(unittest.TestCase):
                     self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
 
     def test_an_empty_request_is_answered_as_before(self):
-        for rule, (methods, endpoint, expected) in ADDRESSES.items():
-            with self.subTest(rule=rule):
+        for rule, methods, _, expected in ADDRESSES:
+            with self.subTest(rule=rule, methods=methods):
                 client = self.app.test_client()
                 client.post("/login", data={"password": "pw"}, base_url="https://localhost")
                 method = methods.split()[-1]

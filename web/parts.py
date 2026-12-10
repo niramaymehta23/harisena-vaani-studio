@@ -28,6 +28,10 @@ def put(rule: str):
     return route(rule, methods=["PUT"])
 
 
+def delete(rule: str):
+    return route(rule, methods=["DELETE"])
+
+
 class Part:
     """One part of the site (web/site.py). The talks, their lock and the settings are the site's and the same for every
     part; the rest is held by the part it belongs to. The parts reach each other through `site`, and some change what

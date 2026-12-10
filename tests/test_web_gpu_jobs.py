@@ -319,16 +319,17 @@ class ServerGpuJobTest(unittest.TestCase):
     def test_a_paused_runs_gpu_job_is_cancelled_after_a_restart(self):
         self.meta(execution=EXECUTION, paused=True)
         self.checkpoint()
-        with patch("web.cloudjobs.time.sleep"):
-            entry = self.client.get("/api/history").json[0]
-            for _ in range(50):  # the stop runs in the background
-                if not self.jobs.running:
-                    break
-                time.sleep(0.01)
+        entry = self.client.get("/api/history").json[0]
         self.assertEqual(entry["status"], "paused")
+        early = self.client.post(f"/api/jobs/{entry['id']}/resume")  # its GPU job still writes to the same folder
+        self.assertEqual((early.status_code, early.json["error"][:34]), (409, "This recording is still being stop"))
+        self.assertEqual(self.saved_meta()["execution"], EXECUTION)  # so another restart ends it too
+        ((function, args),) = self.executor.tasks  # in the GPU queue, as it holds a place until it has ended
+        with patch("web.cloudjobs.time.sleep"):
+            function(*args)
         self.assertEqual(self.jobs.cancelled, [EXECUTION])
         self.assertNotIn("execution", self.saved_meta())
-        self.assertEqual(self.executor.tasks, [])  # not followed again
+        self.assertEqual(self.client.post(f"/api/jobs/{entry['id']}/resume").status_code, 202)
 
     def test_pausing_is_saved_at_once(self):
         """Saved before the GPU job has even stopped, so a restart in between cannot pick the job up again."""

@@ -80,29 +80,20 @@ class TestOneAccount(HostedBase):
         self.assertEqual(laptop.put(f"/api/uploads/{upload_id}?offset=0", data=b"a").status_code, 404)
         self.assertEqual(phone.put(f"/api/uploads/{upload_id}?offset=0", data=b"a").status_code, 200)
 
-    def test_one_recording_transcribes_at_a_time_for_the_whole_site(self):
+    def test_every_devices_recordings_wait_in_one_line(self):
         app = self.app(password=PASSWORD)
         phone, laptop = self.signed_in(app), self.signed_in(app)
-        sent = self.upload(laptop, self.source.read_bytes())  # sent while the site was free
-        part = list((self.root / "tmp" / "vaani-uploads").glob(f"*-{sent}.part"))
-        self.assertEqual(len(part), 1)
         first = self.start_job(phone).json["id"]
-        busy = laptop.post("/api/uploads")  # told before sending the file, not after
-        self.assertEqual(busy.status_code, 429)
-        self.assertIn("already being transcribed", busy.json["error"])
-        refused = laptop.post("/api/jobs", data={"upload_id": sent, "name": "talk.wav", "model": "flex"})
-        self.assertEqual(refused.status_code, 429)
-        self.assertFalse(part[0].exists())  # a refused upload is not kept
-        self.assertEqual(phone.post(f"/api/jobs/{first}/pause").status_code, 200)  # waiting, so paused at once
         second = self.start_job(laptop)
         self.assertEqual(second.status_code, 202, second.json)
-        resumed = phone.post(f"/api/jobs/{first}/resume")
-        self.assertEqual(resumed.status_code, 429)
-        self.assertEqual(app.extensions["asr_jobs"][first]["status"], "paused")
-        self.assertEqual(laptop.post(f"/api/jobs/{second.json['id']}/pause").status_code, 200)
+        second = second.json["id"]
+        self.assertEqual([laptop.get(f"/api/jobs/{job}").json["ahead"] for job in (first, second)], [0, 1])
+        self.assertEqual(phone.post(f"/api/jobs/{first}/pause").status_code, 200)  # waiting, so paused at once
+        self.assertEqual(phone.get(f"/api/jobs/{second}").json["ahead"], 0)
         self.assertEqual(phone.post(f"/api/jobs/{first}/resume").status_code, 202)
+        self.assertEqual(phone.get(f"/api/jobs/{first}").json["ahead"], 1)  # resumed, it waits behind the others
 
-    def test_two_starts_at_once_are_never_both_let_through(self):
+    def test_two_starts_at_once_both_become_talks(self):
         app = self.app(password=PASSWORD)
         phone, laptop = self.signed_in(app), self.signed_in(app)
         audio = self.source.read_bytes()
@@ -117,13 +108,14 @@ class TestOneAccount(HostedBase):
         with patch("web.uploads.probe_audio", side_effect=probe):
             phone_start = Thread(target=start, args=("phone", phone))
             phone_start.start()
-            self.assertTrue(probing.wait(5))  # the phone's start is let through and checking its audio
+            self.assertTrue(probing.wait(5))  # the phone's start is checking its audio
             start("laptop", laptop)
             go_on.set()
             phone_start.join(5)
-        self.assertEqual((started["phone"].status_code, started["laptop"].status_code), (202, 429))
-        self.assertEqual(len(app.extensions["asr_jobs"]), 1)
-        self.assertEqual(laptop.post("/api/uploads").status_code, 429)  # the place is the queued run's now
+        self.assertEqual((started["phone"].status_code, started["laptop"].status_code), (202, 202))
+        talks = app.extensions["asr_jobs"].values()
+        self.assertEqual(len(talks), 2)
+        self.assertEqual(len({talk["source"] for talk in talks}), 1)  # the same audio, stored once
 
     def test_a_failed_recording_does_not_hold_the_site(self):
         app = self.app(password=PASSWORD)
@@ -557,13 +549,13 @@ class TestRetentionAndRestarts(CatalogueBase):
         self.assertEqual(len(self.executor.tasks), 1)
 
     def test_work_picked_up_after_a_restart_keeps_the_sites_rules(self):
-        """As when someone starts it: one transcription at a time on a hosted site, and Gemini only where allowed."""
+        """As when someone starts it: every transcription waits in line, and Gemini only where allowed."""
         self.add_talk(1, finished=False)
         self.add_talk(2, finished=False)
         self.add_talk(3, meta={"pending": ["translation", "gujlish"]})
         self.start(allow_gemini=False)
         jobs = sorted(self.jobs().values(), key=lambda job: job["run_dir"])
-        self.assertEqual(sorted(job["status"] for job in jobs[:2]), ["error", "queued"])  # the other waits for you
+        self.assertEqual([job["status"] for job in jobs[:2]], ["queued", "queued"])
         self.assertEqual(jobs[2]["translation"]["status"], "error")
         self.assertIn("not enabled", jobs[2]["translation"]["message"])
         self.assertEqual(jobs[2]["gujlish"]["status"], "queued")  # needs no Gemini

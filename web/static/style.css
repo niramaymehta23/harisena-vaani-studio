@@ -125,6 +125,20 @@ select{height:44px;padding:0 12px;border-radius:var(--r-field);border:1px solid 
 .busy-name{margin:4px 0 0;font-size:20px;font-weight:600;overflow-wrap:anywhere}
 .busy-foot{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
 .busy-foot .mono{color:var(--ink)}
+.busy-buttons{display:flex;gap:8px}
+.busy-list{list-style:none;margin:0;padding:0;max-height:432px;overflow-y:auto}
+.busy-row{display:flex;align-items:center;gap:12px;padding:10px 0;border-top:1px solid var(--line)}
+.busy-row[data-id]{cursor:pointer}
+.busy-row-text{flex:1;min-width:0}
+.busy-row-name,.busy-row-detail{display:block}
+.busy-row-name{font-size:15px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.busy-row-detail{margin-top:2px;font-size:13px;color:var(--muted)}
+.busy-row-percent{font-size:13px;color:var(--ink)}
+.busy-row.failed .busy-row-detail{color:var(--danger)}
+.busy-row .ring{color:var(--ink)}
+.busy-row .ring .track{stroke:#EDE6D8}
+.busy-row .ring .arc{stroke:var(--accent)}
+.busy-row .ring.waiting .arc{stroke:#B9B2C2}
 .phases{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;align-items:center;row-gap:6px;font-size:12px;color:var(--faint)}
 .phases li{display:inline-flex;align-items:center;white-space:nowrap}
 .phases li+li::before{content:'';width:18px;height:1px;margin:0 8px;background:var(--chip-line)}

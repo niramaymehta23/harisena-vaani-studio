@@ -1,6 +1,8 @@
 const $ = id => document.getElementById(id);
-// runs: the talk list. jobId: the talk on screen. current: its finished transcript. upload: a recording being sent.
-let runs = [], jobId = null, shown = null, current = null, upload = null;
+// runs: the talk list. jobId: the talk on screen. current: its finished transcript. uploads: the recordings being sent or
+// waiting to be, in the order they were added, and those that failed until you dismiss them (see sendRecording).
+let runs = [], jobId = null, shown = null, current = null;
+const uploads = [];
 let pollTimer = null, runsTimer = null, pollFailures = 0, noticeTimer = null;
 // Live updates cost server time (on a hosted site, a server kept awake), so they run only while you are here: they
 // pause when the tab is hidden, after IDLE_MS without a click or key press, and after MAX_POLL_FAILURES failed tries
@@ -47,9 +49,16 @@ const DOWNLOADS = {
 };
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 // A 401 means the site's password session ended: go back to the sign-in page.
-// What this tab keeps of the session (the talk open, the activity log, the last search) goes when it is signed out.
-const forgetSession = () => { try { sessionStorage.clear(); } catch { /* nothing was kept */ } };
+// What this tab keeps of the session (the talk open, the activity log, the last search) goes when it is signed out, and
+// nothing more is kept until the page is opened again.
+let keeping = true;
+const keep = (key, value) => { try { if (keeping) sessionStorage.setItem(key, value); } catch { /* storage is off: only a convenience */ } };
+const forgetSession = () => { keeping = false; try { sessionStorage.clear(); } catch { /* nothing was kept */ } };
 const signedOut = response => { if (response.status === 401) { forgetSession(); location.href = '/login'; return true; } return false; };
+// For an upload: the page asks before it is left while files are being sent, so you may stay on it signed out.
+const needSignIn = response => {
+  if (signedOut(response)) throw Object.assign(new Error('Your session has ended. Sign in again in another tab, then try again.'), { signedOut: true });
+};
 const time = seconds => `${Math.floor((seconds || 0) / 60)}:${String(Math.floor((seconds || 0) % 60)).padStart(2, '0')}`;
 const minutes = seconds => !seconds ? '' : seconds < 60 ? `${Math.round(seconds)} s` : `${Math.round(seconds / 60)} min`;
 const when = iso => iso ? new Date(iso).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : '';
@@ -82,6 +91,7 @@ const STAGE_INFO = { gujlish: ['gujlish', 'Writing Gujlish', 'Gujlish'], transla
 const STEP_NAMES = { asr: 'Transcription', gujlish: 'Gujlish', translation: 'English translation', captions: 'Subtitle timing', summary: 'Summary and YouTube details' };
 const STAGES_OF = { english: ['translation', 'captions', 'summary'], translate: ['translation', 'captions'], captions: ['captions'], summarize: ['summary'], gujlish: ['gujlish'] };
 const UPLOAD_PHASES = {
+  waiting: ['Waiting', file => `${mb(file.size)} · sent when its turn comes`],
   reading: ['Reading the file', file => `${mb(file.size)} · reading it on this device`],
   checking: ['Checking for a copy', () => 'Seeing whether you already have this recording'],
   uploading: ['Uploading', file => HOSTED ? `${mb(file.size)} · sending your recording to the server` : `${mb(file.size)} · saving to the local workspace`],
@@ -139,26 +149,30 @@ function notice(text) {
   clearTimeout(noticeTimer); $('run-notice').textContent = text;
   if (text) noticeTimer = setTimeout(() => { $('run-notice').textContent = ''; }, 8000);
 }
-// A small popup with a few choices; resolves to the chosen value, or null if closed.
+// A small popup with a few choices; resolves to the chosen value, or null if closed. The browser says that it closed a
+// moment after it did, so the answer waits for that: told earlier, the next question would be taken for closed too.
+let question = null;
 function ask(title, text, actions) {
-  return new Promise(resolve => {
+  question = new Promise(resolve => {
     const modal = $('modal');
+    let choice = null;
     $('modal-title').textContent = title; $('modal-text').textContent = text;
     $('modal-actions').replaceChildren(...actions.map(({ label, value, kind }) => {
       const button = el('button', `btn ${kind || 'btn-outline'}`, label); button.type = 'button';
-      button.onclick = () => { resolve(value); modal.close(); };
+      button.onclick = () => { choice = value; modal.close(); };
       return button;
     }));
-    modal.onclose = () => resolve(null);
+    modal.onclose = () => { question = null; resolve(choice); };
     modal.showModal();
     // Enter should never delete: focus the safe choice when the first one is destructive.
     const buttons = [...$('modal-actions').children];
     (buttons.find(button => !button.classList.contains('danger')) || buttons[0]).focus();
   });
+  return question;
 }
 // Waits until no popup question is open, so a second question never replaces one still waiting for an answer.
 async function modalClosed() {
-  while ($('modal').open) await new Promise(resolve => $('modal').addEventListener('close', resolve, { once: true }));
+  while (question) await question;
 }
 async function copyText(button, text, label) {
   try { await navigator.clipboard.writeText(text || ''); button.textContent = 'Copied ✓'; }
@@ -245,7 +259,7 @@ $('open-dict').addEventListener('click', openDictionary);
 $('all-talks').addEventListener('click', () => select(null));
 $('home-link').addEventListener('click', e => { e.preventDefault(); select(null); });
 
-// ---- Home: the talks with what each is doing now, and a card for the one being uploaded or transcribed ----
+// ---- Home: the talks with what each is doing now, and a card for what is being uploaded or transcribed ----
 function runBadge(run) {
   const percent = run.progress != null ? ` ${run.progress}%` : '';
   if (run.status === 'queued') return ['Waiting', 'busy'];
@@ -291,51 +305,119 @@ function renderRuns() {
   $('runs-count').textContent = runs.length || '';
   renderBusy(); updateDock();
 }
-// The card on the home page: the upload in progress, or else the talk being transcribed now.
+// The card on the home page: the uploads, or else the talks being transcribed now. One of them fills the card; several
+// have a row each.
+const shownUploads = () => uploads.filter(item => !item.asking);  // one whose question is on screen waits for its answer
+const sendingNow = () => shownUploads().filter(item => !item.error);
+const failedLabel = item => item.refused ? 'Not transcribed' : 'Upload failed';
+const RUN_LABELS = { queued: 'Waiting', loading: 'Starting', transcribing: 'Transcribing' };
+const runPercent = run => run.status === 'transcribing' && run.progress != null ? run.progress : null;
 function renderBusy() {
   const card = $('busy'), action = $('busy-action');
-  const active = runs.find(run => run.status === 'transcribing') || runs.find(run => ACTIVE.includes(run.status));
-  card.hidden = !upload && !active;
-  renderPhases();
+  const sent = shownUploads(), active = runs.filter(run => ACTIVE.includes(run.status)).reverse();  // the first added on top
+  const several = sent.length ? sent.length > 1 : active.length > 1;
+  card.hidden = !sent.length && !active.length;
+  renderPhases(sent.length === 1 ? sent[0] : null);
+  $('busy-wave').hidden = several; $('busy-list').hidden = !several; $('busy-retry').hidden = true; card.dataset.id = '';
   if (card.hidden) return;
-  if (upload) {
-    const [label, detail] = UPLOAD_PHASES[upload.phase];
-    $('busy-label').textContent = upload.error ? (upload.refused ? 'Not transcribed' : 'Upload failed') : label;
-    $('busy-name').textContent = upload.name;
-    $('busy-detail').textContent = upload.error || detail(upload);
-    $('busy-percent').textContent = !upload.error && upload.phase === 'uploading' ? `${upload.percent}%` : '';
-    action.textContent = upload.error ? 'Dismiss' : 'Cancel upload'; action.hidden = false;
-    card.dataset.id = '';
-    drawWave($('busy-wave'), upload.phase === 'uploading' ? upload.percent : null, Boolean(upload.error));
+  if (several) return sent.length ? renderUploads(sent) : renderTalks(active);
+  if (sent.length) {
+    const [item] = sent, [label, detail] = UPLOAD_PHASES[item.phase];
+    $('busy-label').textContent = item.error ? failedLabel(item) : label;
+    $('busy-name').textContent = item.name;
+    $('busy-detail').textContent = item.error || detail(item);
+    $('busy-percent').textContent = !item.error && item.phase === 'uploading' ? `${item.percent}%` : '';
+    action.textContent = item.error ? 'Dismiss' : 'Cancel upload'; action.hidden = false; $('busy-retry').hidden = !item.error;
+    drawWave($('busy-wave'), item.phase === 'uploading' ? item.percent : null, Boolean(item.error));
     return;
   }
-  const label = { queued: 'Waiting', loading: 'Starting', transcribing: 'Transcribing' }[active.status];
-  $('busy-label').textContent = label; $('busy-name').textContent = displayName(active);
+  const [run] = active;
+  $('busy-label').textContent = RUN_LABELS[run.status]; $('busy-name').textContent = displayName(run);
   $('busy-detail').textContent = 'You can open other talks while this runs.';
-  $('busy-percent').textContent = active.status === 'transcribing' && active.progress != null ? `${active.progress}%` : '';
-  action.textContent = 'Pause'; action.hidden = false; card.dataset.id = active.id;
-  drawWave($('busy-wave'), active.status === 'transcribing' ? active.progress : null, false);
+  $('busy-percent').textContent = runPercent(run) != null ? `${run.progress}%` : '';
+  action.textContent = 'Pause'; action.hidden = false; card.dataset.id = run.id;
+  drawWave($('busy-wave'), runPercent(run), false);
 }
-// Reading · Checking · Uploading N% · Starting, under the upload card.
-function renderPhases() {
+function renderUploads(sent) {
+  const sending = sendingNow().length, failed = sent.length - sending;
+  $('busy-label').textContent = sending ? 'Uploading' : sent.every(item => item.refused) ? 'Not transcribed' : 'Upload failed';
+  $('busy-name').textContent = `${sending || failed} recording${(sending || failed) === 1 ? '' : 's'}`;
+  $('busy-detail').textContent = sending ? 'Keep this page open until they are all sent. You can look at other talks meanwhile.' : '';
+  $('busy-percent').textContent = '';
+  $('busy-action').textContent = sending ? 'Cancel all' : 'Dismiss all'; $('busy-action').hidden = false;
+  drawRows(sent.map(item => ({
+    key: item.key, name: item.name, failed: Boolean(item.error),
+    detail: item.error ? `${failedLabel(item)} · ${item.error}` : `${UPLOAD_PHASES[item.phase][0]} · ${mb(item.size)}`,
+    percent: !item.error && item.phase === 'uploading' ? item.percent : null, waiting: item.phase === 'waiting',
+    buttons: item.error ? [['Try again', () => retryUpload(item)], ['Dismiss', () => cancelUpload(item)]] : [['Cancel', () => cancelUpload(item)]],
+  })));
+}
+function renderTalks(active) {
+  const going = active.some(run => run.status === 'transcribing');
+  $('busy-label').textContent = going ? 'Transcribing' : 'Starting';
+  $('busy-name').textContent = `${active.length} recordings`;
+  $('busy-detail').textContent = 'You can open other talks, or close this page, while these run.';
+  $('busy-percent').textContent = '';
+  $('busy-action').hidden = true;
+  drawRows(active.map(run => ({
+    key: run.id, id: run.id, name: displayName(run), detail: RUN_LABELS[run.status], percent: runPercent(run),
+    waiting: run.status === 'queued', buttons: [['Pause', button => act('pause', null, run.id, button)]],
+  })));
+}
+// The card's rows are redrawn only when what they are or their buttons change: progress only moves them, so a button
+// you are on or pressing stays where it is.
+let busyRows = { key: '', parts: [] };
+function drawRows(rows) {
+  const key = JSON.stringify(rows.map(row => [row.key, row.buttons.map(([label]) => label)]));
+  if (key !== busyRows.key || !$('busy-list').children.length) {
+    busyRows = { key, parts: rows.map(busyRow) };
+    $('busy-list').replaceChildren(...busyRows.parts.map(part => part.node));
+  }
+  rows.forEach((row, index) => {
+    const part = busyRows.parts[index], percent = row.percent != null ? `${row.percent}%` : '';
+    setRing(part.box, row.percent, row.waiting || row.failed);
+    put(part.name, row.name); put(part.detail, row.detail); put(part.percent, percent);
+    part.buttons.forEach((button, at) => button.setAttribute('aria-label', `${row.buttons[at][0]} · ${row.name}`));
+  });
+}
+function busyRow(row) {
+  const node = el('li', `busy-row${row.failed ? ' failed' : ''}`), text = el('span', 'busy-row-text');
+  const part = { node, box: ring(row.id ? 'transcribe' : 'upload'), name: el('span', 'busy-row-name'), detail: el('span', 'busy-row-detail'),
+    percent: el('span', 'busy-row-percent mono'), buttons: [] };
+  if (row.id) node.dataset.id = row.id;
+  text.append(part.name, part.detail);
+  part.buttons = row.buttons.map(([label, run]) => {
+    const button = el('button', 'btn btn-outline btn-sm', label); button.type = 'button'; button.onclick = () => run(button);
+    return button;
+  });
+  node.append(part.box, text, part.percent, ...part.buttons);
+  return part;
+}
+// Reading · Checking · Uploading N% · Starting, under the card of a single upload.
+function renderPhases(item) {
   const box = $('busy-phases');
-  box.hidden = !upload;
-  if (!upload) return;
-  const order = Object.keys(UPLOAD_PHASES), at = order.indexOf(upload.phase);
+  box.hidden = !item;
+  if (!item) return;
+  const order = Object.keys(UPLOAD_PHASES).filter(phase => phase !== 'waiting'), at = order.indexOf(item.phase);
   box.replaceChildren(...order.map((phase, i) => {
-    const skipped = phase === 'uploading' && upload.stored;
-    const label = skipped ? 'Already uploaded' : phase === 'uploading' && i === at ? `Uploading ${upload.percent}%` : phase[0].toUpperCase() + phase.slice(1);
-    const state = i < at || skipped ? 'done' : i === at ? (upload.error ? 'failed' : 'current') : '';
-    const item = el('li', state, state === 'done' ? `✓ ${label}` : label);
-    if (i === at) item.setAttribute('aria-current', 'step');
-    return item;
+    const skipped = phase === 'uploading' && item.stored;
+    const label = skipped ? 'Already uploaded' : phase === 'uploading' && i === at ? `Uploading ${item.percent}%` : phase[0].toUpperCase() + phase.slice(1);
+    const state = i < at || skipped ? 'done' : i === at ? (item.error ? 'failed' : 'current') : '';
+    const mark = el('li', state, state === 'done' ? `✓ ${label}` : label);
+    if (i === at) mark.setAttribute('aria-current', 'step');
+    return mark;
   }));
 }
-$('busy').addEventListener('click', e => { if (!e.target.closest('button') && $('busy').dataset.id) select($('busy').dataset.id); });
-$('busy-action').addEventListener('click', () => {
-  if (!upload) { const id = $('busy').dataset.id; if (id) act('pause', null, id, $('busy-action')); return; }
-  cancelUpload();
+$('busy').addEventListener('click', e => {
+  const id = e.target.closest('button') ? '' : (e.target.closest('.busy-row') || $('busy')).dataset.id;
+  if (id) select(id);
 });
+$('busy-action').addEventListener('click', () => {
+  const sent = shownUploads();
+  if (!sent.length) { const id = $('busy').dataset.id; if (id) act('pause', null, id, $('busy-action')); return; }
+  if (sent.length === 1) cancelUpload(sent[0]); else cancelUploads();
+});
+$('busy-retry').addEventListener('click', () => { const [item] = shownUploads(); if (item && item.error) retryUpload(item); });
 async function loadRuns() {
   clearTimeout(runsTimer);
   let failed = true;
@@ -347,7 +429,7 @@ async function loadRuns() {
   runsFailures = failed ? runsFailures + 1 : 0;
   // Ask again only while something is in progress and you are here. When idle the list refreshes when you come back
   // to the page, so an open tab never keeps the hosted server awake. A failed upload waits for you, not the server.
-  const isBusy = Boolean(upload && !upload.error) || runs.some(busyRun);
+  const isBusy = sendingNow().length > 0 || runs.some(busyRun);
   if (wasBusy && !isBusy) loadUsage();  // a run just finished: its GPU time is counted now
   wasBusy = isBusy;
   if (!isBusy) return;
@@ -377,7 +459,7 @@ function loadFeed() {
   } catch { /* nothing saved, or storage is off */ }
   return { items: [], unread: 0 };
 }
-function saveFeed() { try { sessionStorage.setItem('vaani-activity', JSON.stringify(feed)); } catch { /* the log is only kept while the page is open */ } }
+function saveFeed() { keep('vaani-activity', JSON.stringify(feed)); }
 // `detail`, when given, is the reason under the entry, such as why the server turned a talk down.
 function logActivity(kind, text, id = null, detail = '') {
   feed.items.unshift({ kind, text, id, at: Date.now(), ...(detail ? { detail } : {}) });
@@ -464,7 +546,7 @@ function select(id) {
   jobId = id; shown = null; current = null; serverTalk = null; renderedFor = null; sheetKey = null; summaryShown = null; stageNotice = ''; gujlishNotice = ''; sourceLine = '';
   clearTimeout(noteTimer); $('edit-note').textContent = '';  // the saving mark is the talk's; its own shows when it opens
   moment = null;
-  if (id) sessionStorage.setItem('asr-job', id); else sessionStorage.removeItem('asr-job');
+  if (id) keep('asr-job', id); else sessionStorage.removeItem('asr-job');
   if (!id) { showPage('home'); renderRuns(); return; }
   showPage('run');
   const run = runs.find(item => item.id === id);
@@ -778,14 +860,21 @@ $('gujlish-stop').addEventListener('click', () => act('stop', { stage: 'gujlish'
 
 // ---- The bottom pill (an island): the main thing running, or the talk's next step; other running steps sit beside
 // it as circles; tap it to see everything running, stop a step, or read what the icons mean ----
-// Everything in progress: the upload, transcriptions, and each talk's queued or running steps.
+// Everything in progress: the uploads, transcriptions, and each talk's queued or running steps.
 function activities() {
   const list = [];
-  if (upload && !upload.error) {
-    list.push({ id: null, group: 'upload', icon: 'upload', label: UPLOAD_PHASES[upload.phase][0], sub: upload.name,
-      percent: upload.phase === 'uploading' ? upload.percent : null, waiting: false, stop: ['Cancel', cancelUpload] });
+  const sending = sendingNow(), later = sending.filter(item => item.phase === 'waiting');
+  for (const item of sending) {
+    if (item.phase === 'waiting') continue;
+    list.push({ id: null, key: item.key, group: 'upload', icon: 'upload', label: UPLOAD_PHASES[item.phase][0], sub: item.name,
+      percent: item.phase === 'uploading' ? item.percent : null, waiting: false, stop: ['Cancel', () => cancelUpload(item)] });
   }
-  for (const run of runs) {
+  if (later.length) {
+    list.push({ id: null, key: 'later', group: 'upload', icon: 'upload', label: 'Waiting to upload',
+      sub: later.length === 1 ? later[0].name : `${later.length} recordings`, percent: null, waiting: true });
+  }
+  // Talks waiting for their turn come after the others, so the pill leads with one that is under way.
+  for (const run of [...runs].sort((a, b) => (a.status === 'queued') - (b.status === 'queued'))) {
     if (ACTIVE.includes(run.status)) {
       list.push({ id: run.id, group: 'asr', icon: 'transcribe', label: { queued: 'Waiting', loading: 'Starting', transcribing: 'Transcribing' }[run.status],
         sub: displayName(run), percent: run.status === 'transcribing' ? run.progress ?? null : null, waiting: run.status === 'queued',
@@ -863,7 +952,7 @@ function updateDock() {
   $('island-tap').setAttribute('aria-expanded', String(islandOpen));
   // Redraw rings, circles and rows only when what is running changes. Progress only moves them, so a button you are
   // on or pressing stays where it is.
-  const ident = item => [item.id, item.group, item.icon];
+  const ident = item => [item.id, item.group, item.icon, item.key];
   const key = JSON.stringify([islandOpen, live && ident(live), Boolean(step), dots.map(ident), others.length, rows.map(item => [...ident(item), item.stop && item.stop[0]])]);
   if (key !== islandKey) { islandKey = key; drawIsland(live, step, dots, others.length, rows); }
   const parts = islandParts;
@@ -1212,24 +1301,64 @@ function describeOptions() {
 $('model').addEventListener('change', describeOptions);
 $('mode').addEventListener('change', describeOptions);
 $('upload-form').addEventListener('submit', e => e.preventDefault());
-$('audio-input').addEventListener('change', () => { const file = $('audio-input').files[0]; $('audio-input').value = ''; if (file) addRecording(file); });
+$('audio-input').addEventListener('change', () => { const files = [...$('audio-input').files]; $('audio-input').value = ''; addRecordings(files); });
 let dragDepth = 0;
 function dragging(on) { $('well').classList.toggle('drag', on && page === 'home'); $('drop-overlay').hidden = !on || page === 'home'; }
 window.addEventListener('dragenter', e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); dragDepth++; dragging(true); } });
 window.addEventListener('dragover', e => { if (e.dataTransfer.types.includes('Files')) e.preventDefault(); });
 window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; dragging(false); } });
-window.addEventListener('drop', e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); dragDepth = 0; dragging(false); addRecording(e.dataTransfer.files[0]); });
+window.addEventListener('drop', e => { if (!e.dataTransfer.files.length) return; e.preventDefault(); dragDepth = 0; dragging(false); addRecordings([...e.dataTransfer.files]); });
 
-const uploadChanged = () => { renderBusy(); updateDock(); };
-async function cancelUpload() {
-  const mine = upload;
-  if (!mine) return;
-  if (!mine.error && !await ask('Cancel this upload?', `“${mine.name}” stops uploading and is not transcribed.`,
+const uploadChanged = () => { renderBusy(); updateDock(); watchLeaving(); };
+// Lets `places` of the jobs given to it run at once; the others wait their turn, in order.
+function line(places) {
+  const waiting = [];
+  const next = () => { if (places && waiting.length) { places--; waiting.shift()(); } };
+  return async job => {
+    await new Promise(resolve => { waiting.push(resolve); next(); });
+    try { return await job(); } finally { places++; next(); }
+  };
+}
+// Reading a file for its fingerprint holds all of it in memory, so one at a time. Three are sent at once; those that go
+// through the site, one at a time, as they wait in its memory. And one question is on screen at a time.
+const reading = line(1), sending = line(3), throughSite = line(1), asking = line(1);
+let uploadCount = 0;
+function dropUpload(item) { const at = uploads.indexOf(item); if (at >= 0) uploads.splice(at, 1); }
+// Stop an upload, and have the server forget what it has of it. One the site is making a talk of is deleted once the
+// answer says which talk that is (startTalk), and until then the page asks before it is left.
+const takingBack = new Set();
+function stopUpload(item) {
+  item.controller.abort(); dropUpload(item);
+  if (item.talk) act('delete', null, item.talk);  // it became one while you were asked
+  else if (item.phase === 'starting') takingBack.add(item);
+  else forgetUpload(item);
+}
+function forgetUpload(item) {
+  if (item.id) fetch(`/api/uploads/${item.id}`, { method: 'DELETE' }).catch(() => { /* it goes by itself after a while */ });
+  item.id = null;
+}
+async function cancelUpload(item) {
+  if (!item.error && !await ask('Cancel this upload?', `“${item.name}” stops uploading and is not transcribed.`,
     [{ label: 'Cancel upload', value: true, kind: 'btn-accent danger' }, { label: 'Keep uploading', value: false }])) return;
-  if (upload !== mine) return;
-  mine.controller.abort(); upload = null;
-  if (!mine.error) logActivity('info', `Upload cancelled · “${mine.name}”`);
+  if (!uploads.includes(item) && !item.talk) return;  // it was not to be sent after all
+  if (!item.error) logActivity('info', `Upload cancelled · “${item.name}”`);
+  stopUpload(item); uploadChanged();
+}
+// The card's button when it shows several: cancels those still going, or clears those that failed.
+async function cancelUploads() {
+  const asked = sendingNow(), count = asked.length;
+  if (!count) { for (const item of shownUploads()) dropUpload(item); uploadChanged(); return; }
+  if (!await ask('Cancel all uploads?', `${count} recording${count === 1 ? ' stops' : 's stop'} uploading and ${count === 1 ? 'is' : 'are'} not transcribed.`,
+    [{ label: 'Cancel uploads', value: true, kind: 'btn-accent danger' }, { label: 'Keep uploading', value: false }])) return;
+  const stopped = [...asked.filter(item => item.talk), ...sendingNow()];
+  for (const item of stopped) stopUpload(item);
+  if (stopped.length) logActivity('info', stopped.length === 1 ? `Upload cancelled · “${stopped[0].name}”` : `${stopped.length} uploads cancelled`);
   uploadChanged();
+}
+function retryUpload(item) {
+  Object.assign(item, { error: '', refused: false, stored: false, phase: 'waiting', percent: 0, controller: new AbortController() });
+  logActivity('start', `Upload started · “${item.name}”`);
+  uploadChanged(); loadRuns(); sendRecording(item);
 }
 async function fingerprintOf(file) {  // SHA-256 of the file, as web/recordings.py computes it; null if unavailable
   try {
@@ -1237,13 +1366,76 @@ async function fingerprintOf(file) {  // SHA-256 of the file, as web/recordings.
     return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
   } catch { return null; }
 }
-async function uploadInPieces(file, mine) {
+// Open an upload: { id, url }, `url` being the bucket's address to send the file to when there is one.
+async function openUpload(item, details) {
+  const response = await fetch('/api/uploads', { method: 'POST', signal: item.controller.signal,
+    ...(details ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(details) } : {}) });
+  needSignIn(response);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw refusal(response, data, 'Could not start the upload.');
+  item.id = data.id;
+  return data;
+}
+// The server's answer as an error: its reason when it gave one, which shows the recording as turned down.
+const refusal = (response, data, otherwise) => Object.assign(new Error(data.error || otherwise), { refused: Boolean(data.error) });
+// Send a file, straight to the storage when the site gives an address there, else through the site. Returns the upload's
+// id once all of it has arrived.
+async function sendFile(item) {
+  for (let tries = 0; ; tries++) {
+    const opened = await openUpload(item, { size: item.size, type: item.file.type });
+    if (!opened.url) break;
+    const sent = await sendToBucket(item, opened);
+    if (sent === 'arrived') return opened.id;
+    forgetUpload(item);
+    if (sent === 'forgotten' && !tries) continue;  // once more, from the start
+    await openUpload(item);  // this browser can't reach the storage
+    break;
+  }
+  return throughSite(() => uploadInPieces(item.file, item));
+}
+const STALLED_MS = 60000;  // a connection that moves nothing for this long is taken for lost
+// One request with the file from byte `from` on. True once the storage has all of it, false when it was cut off.
+function putInBucket(item, url, from) {
+  const { signal } = item.controller;
+  return new Promise(resolve => {
+    const xhr = new XMLHttpRequest();  // fetch can't say how much it has sent
+    let stalled = null;
+    const end = arrived => { clearTimeout(stalled); signal.removeEventListener('abort', stop); resolve(arrived); };
+    const stop = () => { xhr.abort(); end(false); };
+    const moving = () => { clearTimeout(stalled); stalled = setTimeout(stop, STALLED_MS); };
+    xhr.open('PUT', url);
+    if (from) xhr.setRequestHeader('Content-Range', `bytes ${from}-${item.size - 1}/${item.size}`);
+    xhr.upload.onprogress = event => { moving(); item.percent = Math.round((from + event.loaded) / item.size * 100); uploadChanged(); };
+    xhr.onload = () => end(xhr.status === 200 || xhr.status === 201);
+    xhr.onerror = () => end(false);
+    signal.addEventListener('abort', stop);
+    moving(); xhr.send(from ? item.file.slice(from) : item.file);
+  });
+}
+// After a lost connection the site is asked how much arrived, and only the rest is sent. 'arrived' once all of it has,
+// 'forgotten' when the site restarted meanwhile and no longer knows of the upload, 'unreachable' when nothing gets there.
+async function sendToBucket(item, { id, url }) {
+  const { signal } = item.controller;
+  for (let received = 0, tries = 0; ;) {
+    if (await putInBucket(item, url, received)) return 'arrived';
+    signal.throwIfAborted();
+    await sleep(1500 * ++tries);
+    let state = null;
+    try {
+      const response = await fetch(`/api/uploads/${id}`, { signal });
+      needSignIn(response);
+      if (response.ok) state = await response.json();
+      else if (response.status === 404) return 'forgotten';
+    } catch (error) { if (signal.aborted || error.signedOut) throw error; }
+    if (state && state.complete) return 'arrived';
+    if (state && state.received > received) { received = state.received; tries = 0; }
+    else if (!received && tries >= 3) return 'unreachable';
+    else if (tries >= 6) throw new Error(`Lost the connection to ${SERVER} during upload.`);
+  }
+}
+async function uploadInPieces(file, item) {
   // Sent in pieces because hosting platforms cap the size of one request; offsets make a resent piece harmless.
-  const signal = mine.controller.signal;
-  const started = await fetch('/api/uploads', { method: 'POST', signal });
-  if (signedOut(started)) return null;
-  if (!started.ok) throw new Error((await started.json().catch(() => ({}))).error || 'Could not start the upload.');
-  const { id } = await started.json();
+  const signal = item.controller.signal, id = item.id;
   let offset = 0;
   while (offset < file.size) {
     let response = null;
@@ -1251,92 +1443,124 @@ async function uploadInPieces(file, mine) {
       try { response = await fetch(`/api/uploads/${id}?offset=${offset}`, { method: 'PUT', body: file.slice(offset, offset + CHUNK_BYTES), signal }); break; }
       catch (error) { if (signal.aborted) throw error; if (attempt >= 5) throw new Error(`Lost the connection to ${SERVER} during upload.`); await sleep(1500 * (attempt + 1)); }
     }
-    if (signedOut(response)) return null;
+    needSignIn(response);
     const data = await response.json().catch(() => ({}));
     if (response.status === 409 && Number.isInteger(data.received)) { offset = data.received; continue; }
     if (!response.ok) throw new Error(data.error || 'Upload failed. Please try again.');
     offset = data.received;
-    mine.percent = Math.round(offset / file.size * 100);
+    item.percent = Math.round(offset / file.size * 100);
     uploadChanged();
   }
   return id;
 }
-async function addRecording(file) {
-  if (upload && !upload.error) return ask('One upload at a time', `“${upload.name}” is still uploading. Add this one when it has finished.`, [{ label: 'OK', value: true, kind: 'btn-accent' }]);
-  if (file.size > MAX_UPLOAD_MB * 1024 * 1024) return ask('This file is too large', `Files up to ${MAX_UPLOAD_MB} MB can be added here.`, [{ label: 'OK', value: true, kind: 'btn-accent' }]);
-  if (page !== 'home') select(null);
-  // The card shows from the moment of the drop: Reading → Checking → Uploading % → Starting.
-  const controller = new AbortController();
-  upload = { name: file.name, size: file.size, phase: 'reading', percent: 0, error: '', controller };
-  const mine = upload, alive = () => upload === mine;
-  logActivity('start', `Upload started · “${file.name}”`);
-  uploadChanged(); loadRuns();
-  // The server knows recordings by a fingerprint of their audio, so a renamed copy is recognised too, and audio it
-  // already has is never uploaded again.
-  const print = await fingerprintOf(file);
-  if (!alive()) return;
-  mine.phase = 'checking'; uploadChanged();
-  let known = { stored: false, runs: [] };
-  try {
-    const response = print ? await fetch(`/api/recordings/${print}`, { signal: controller.signal }) : null;
-    if (response && signedOut(response)) return;
-    if (response && response.ok) known = await response.json();
-  } catch { /* checking is optional: upload as usual */ }
-  if (!alive()) return;
-  const same = known.runs[0];
-  if (same) {
-    await modalClosed();  // "Cancel this upload?" may still be open
-    if (!alive()) return;
-    upload = null; uploadChanged();  // nothing runs while you decide, so the page stops checking for news
-    const others = known.runs.length > 1 ? ` (and ${known.runs.length - 1} more)` : '';
-    const choice = await ask('You already have this recording',
-      `“${displayName(same)}”${same.started ? `, added ${when(same.started)},` : ''}${others} has exactly the same audio.`,
-      [{ label: 'Open it', value: 'open', kind: 'btn-accent' }, { label: 'Transcribe again', value: 'again' }, { label: 'Cancel', value: null }]);
-    if (choice !== 'again') {
-      logActivity('info', `Not uploaded · you already have “${displayName(same)}”`, same.id);
-      if (choice === 'open') select(same.id);
-      return;
-    }
-    if (upload) { logActivity('info', `Not uploaded · “${upload.name}” started first`); return; }  // added meanwhile
-    upload = mine; uploadChanged(); loadRuns();
+async function addRecordings(files) {
+  if (!files.length) return;
+  const large = files.filter(file => file.size > MAX_UPLOAD_MB * 1024 * 1024), fit = files.filter(file => !large.includes(file));
+  const chosen = { model: $('model').value, mode: $('mode').value };  // a later change is for the files added after it
+  const added = fit.map(file => ({ key: ++uploadCount, file, name: file.name, size: file.size, ...chosen, phase: 'waiting', percent: 0, error: '', controller: new AbortController() }));
+  if (added.length) {
+    if (page !== 'home') select(null);
+    // The card shows from the moment of the drop: Reading → Checking → Uploading % → Starting.
+    uploads.push(...added);
+    logActivity('start', added.length === 1 ? `Upload started · “${added[0].name}”` : `Upload started · ${added.length} recordings`);
+    uploadChanged(); loadRuns();
   }
-  const form = new FormData(); form.append('model', $('model').value); form.append('mode', $('mode').value); form.append('name', file.name);
-  const start = () => fetch('/api/jobs', { method: 'POST', body: form, signal: controller.signal });
+  if (large.length) {
+    const left = files.length === 1 ? '' : ` Left out: ${large.map(file => `“${file.name}”`).join(', ')}.`;
+    asking(async () => {
+      await modalClosed();
+      await ask(large.length === 1 ? 'This file is too large' : 'These files are too large', `Files up to ${MAX_UPLOAD_MB} MB can be added here.${left}`, [{ label: 'OK', value: true, kind: 'btn-accent' }]);
+    });
+  }
+  await Promise.all(added.map(sendRecording));
+}
+// One recording from the drop to its talk. Its place in each line is its own, so a failed one holds up no other.
+async function sendRecording(item) {
+  const { signal } = item.controller;
+  const step = phase => { item.phase = phase; uploadChanged(); };
   try {
-    let response = null;
-    if (known.stored) {  // the server has this audio already: start straight away
-      form.append('fingerprint', print); mine.stored = true; mine.phase = 'starting'; uploadChanged();
-      response = await start();
-      if (signedOut(response)) return;
-      if (response.status === 409) { form.delete('fingerprint'); mine.stored = false; response = null; }  // gone since
-    }
-    if (!response) {
-      mine.phase = 'uploading'; mine.percent = 0; uploadChanged();
-      const uploadId = await uploadInPieces(file, mine);
-      if (!uploadId) return;
-      form.append('upload_id', uploadId);
-      mine.phase = 'starting'; uploadChanged();
-      response = await start();
-      if (signedOut(response)) return;
-    }
-    const data = await response.json().catch(() => ({}));
-    // The server answered with its reason for not transcribing the talk (too long, the month's limit): say why.
-    // A busy site usually turns the upload down before this, in uploadInPieces, which still reads as an upload failure.
-    if (response.status !== 202) {
-      const reason = data.error || `The server could not start it (error ${response.status}). Please try again.`;
-      throw Object.assign(new Error(reason), { refused: Boolean(data.error) });
-    }
-    if (alive()) upload = null;
-    logActivity('done', `Upload finished · “${file.name}”`, data.id || null);
-    uploadChanged();
-    await loadRuns();
+    const known = await reading(async () => {
+      if (signal.aborted) return null;
+      // The server knows recordings by a fingerprint of their audio, so a renamed copy is recognised too, and audio it
+      // already has is never uploaded again.
+      if (!item.print) { step('reading'); item.print = await fingerprintOf(item.file); }
+      if (signal.aborted) return null;
+      const twin = item.print && uploads.find(other => other !== item && other.print === item.print && !other.error);
+      if (twin) {
+        dropUpload(item); uploadChanged();
+        logActivity('info', `Not uploaded twice · “${item.name}” is the same recording as “${twin.name}”`);
+        return null;
+      }
+      step('checking');
+      const found = await checkCopy(item);
+      step('waiting');  // for its turn to be sent
+      return found;
+    });
+    if (!known || signal.aborted) return;
+    if (known.runs[0] && !item.again && !await asking(() => askAgain(item, known.runs))) return;
+    await sending(async () => {
+      if (!signal.aborted) await startTalk(item, known.stored, step);
+    });
   } catch (error) {
-    if (controller.signal.aborted || !alive()) return;
-    upload.error = error.message || `Could not connect to ${SERVER}.`;
-    upload.refused = Boolean(error.refused);
-    logActivity('fail', `${upload.refused ? 'Not transcribed' : 'Upload failed'} · “${file.name}”`, null, upload.error);
+    if (signal.aborted) return;
+    item.error = error.message || `Could not connect to ${SERVER}.`;
+    item.refused = Boolean(error.refused);
+    forgetUpload(item);
+    // Signed out, this browser keeps nothing about the talks (forgetSession).
+    if (!error.signedOut) logActivity('fail', `${failedLabel(item)} · “${item.name}”`, null, item.error);
     uploadChanged();
+  } finally { if (takingBack.delete(item)) watchLeaving(); }
+}
+async function checkCopy(item) {
+  try {
+    const response = item.print ? await fetch(`/api/recordings/${item.print}`, { signal: item.controller.signal }) : null;
+    if (response) needSignIn(response);
+    if (response && response.ok) return await response.json();
+  } catch (error) { if (error.signedOut) throw error; /* otherwise optional: upload as usual */ }
+  return { stored: false, runs: [] };
+}
+// The recording is there already. True to transcribe it again; otherwise it is dropped.
+async function askAgain(item, known) {
+  const same = known[0], { signal } = item.controller;
+  await modalClosed();  // "Cancel this upload?" may still be open
+  if (signal.aborted) return false;
+  item.asking = true; uploadChanged();  // nothing of it runs while you decide
+  const others = known.length > 1 ? ` (and ${known.length - 1} more)` : '';
+  const choice = await ask('You already have this recording',
+    `“${displayName(same)}”${same.started ? `, added ${when(same.started)},` : ''}${others} has exactly the same audio.`,
+    [{ label: 'Open it', value: 'open', kind: 'btn-accent' }, { label: 'Transcribe again', value: 'again' }, { label: 'Cancel', value: null }]);
+  item.asking = false;
+  if (choice === 'again') { item.again = true; uploadChanged(); loadRuns(); return true; }
+  dropUpload(item); uploadChanged();
+  logActivity('info', `Not uploaded · you already have “${displayName(same)}”`, same.id);
+  if (choice === 'open') select(same.id);
+  return false;
+}
+// Send the file, unless the server has its audio already, and have the server make a talk of it.
+async function startTalk(item, stored, step) {
+  const form = new FormData(); form.append('model', item.model); form.append('mode', item.mode); form.append('name', item.name);
+  // Not stopped by a cancel: the site may be making the talk already, and only its answer says which one to delete.
+  const start = () => { step('starting'); return fetch('/api/jobs', { method: 'POST', body: form }); };
+  let response = null;
+  if (stored) {
+    form.append('fingerprint', item.print); item.stored = true;
+    response = await start();
+    if (response.status === 409) { form.delete('fingerprint'); item.stored = false; response = null; }  // gone since
   }
+  if (!response) {
+    item.controller.signal.throwIfAborted();
+    item.percent = 0; step('uploading');
+    form.append('upload_id', await sendFile(item));
+    response = await start();
+  }
+  needSignIn(response);
+  const data = await response.json().catch(() => ({}));
+  // The server's reason for not transcribing the talk (too long, the month's limit) is shown with it.
+  if (response.status !== 202) throw refusal(response, data, `The server could not start it (error ${response.status}). Please try again.`);
+  if (item.controller.signal.aborted) { await act('delete', null, data.id); return; }
+  item.talk = data.id; dropUpload(item);
+  logActivity('done', `Upload finished · “${item.name}”`, data.id || null);
+  uploadChanged(); loadRuns();
 }
 
 // ---- The fixer: pick words in any script, type the right word, and save. The main box edits the script on screen;
@@ -1747,13 +1971,14 @@ function savedNote(change, result) {
   const replaced = result ? result.replaced : change.places, remembered = result ? result.remembered : change.remember;
   return `${change.accepted ? 'Accepted' : 'Fixed'} ${replaced === 1 ? '1 place' : `${replaced} places`}${remembered ? ' · saved to your dictionary' : ''}`;
 }
-// Leaving with fixes not yet saved asks first. The listener is there only meanwhile (a page with one can't be kept
-// for Back in some browsers).
+// Leaving with fixes not yet saved, or recordings not yet sent, asks first. The listener is there only meanwhile (a page
+// with one can't be kept for Back in some browsers).
+const unfinished = () => pendingChanges() + sendingNow().length + takingBack.size;
 function warnBeforeLeaving(event) {
-  if (!pendingChanges()) return;
-  event.preventDefault(); event.returnValue = 'Your fixes are still being saved.';
+  if (!unfinished()) return;
+  event.preventDefault(); event.returnValue = pendingChanges() ? 'Your fixes are still being saved.' : 'Your recordings are still being sent.';
 }
-function watchLeaving() { window[pendingChanges() ? 'addEventListener' : 'removeEventListener']('beforeunload', warnBeforeLeaving); }
+function watchLeaving() { window[unfinished() ? 'addEventListener' : 'removeEventListener']('beforeunload', warnBeforeLeaving); }
 
 // ---- The dictionary ----
 async function loadDictionary() {
@@ -1846,7 +2071,7 @@ const SEARCH_INTRO = {
 const ASK_NOTE = 'Sends your question and the passages that best match it (text, not audio) to Google.';
 const momentLink = link => typeof link === 'string' && link.startsWith('#talk=') ? link : '#search';
 function saveSearch() {
-  try { sessionStorage.setItem('vaani-search', JSON.stringify({ q: $('search-input').value, mode: search.mode })); } catch { /* only a convenience */ }
+  keep('vaani-search', JSON.stringify({ q: $('search-input').value, mode: search.mode }));
 }
 function openSearch() {
   if (page !== 'search') {

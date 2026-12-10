@@ -8,8 +8,9 @@ from urllib.parse import urlparse
 
 from flask import abort, jsonify, redirect, render_template, request, session, url_for
 
+from web.bucket import HOST as BUCKET_HOST
 from web.parts import Part, get, post, route
-from web.uploads import UPLOAD_CHUNK_BYTES
+from web.uploads import UPLOAD_CHUNK_BYTES, browser_tag
 
 SIGN_IN_FAILURES = 20  # wrong passwords on the whole site (SignInLimit) per this many seconds
 SIGN_IN_SECONDS = 15 * 60
@@ -67,6 +68,9 @@ class Access(Part):
 
     def __init__(self, site):
         super().__init__(site)
+        self.headers = dict(SECURITY_HEADERS)
+        if site.uploads.bucket:  # the page sends recordings there, and reaches no address but that one and this site
+            self.headers["Content-Security-Policy"] += f"; connect-src 'self' {BUCKET_HOST};"
         self.sign_in = SignInLimit(SIGN_IN_FAILURES, SIGN_IN_SECONDS)
         # A signed-in browser keeps a mark of the password it signed in with, keyed with the secret key (so the cookie
         # reveals nothing about the password). Changing the password signs every browser out.
@@ -84,6 +88,8 @@ class Access(Part):
                     abort(403)
             if request.headers.get("Sec-Fetch-Site", "same-origin") not in {"same-origin", "none"}:
                 abort(403)
+        if request.endpoint == "wake":
+            return None  # Cloud Tasks, with its own token: the site does nothing for it before that is checked
         if self.settings.password and not self.signed_in():
             if request.endpoint in {"login", "static", "health"}:
                 return None  # these need no talks: a visitor without the password does not start the server's work
@@ -97,7 +103,7 @@ class Access(Part):
         return isinstance(mark, str) and hmac.compare_digest(mark, self.password_mark)
 
     def secure_headers(self, response):
-        for name, value in SECURITY_HEADERS.items():
+        for name, value in self.headers.items():
             response.headers.setdefault(name, value)
         # Answers about talks are kept by no cache, the browser's included; only short audio says how long it keeps.
         if request.path.startswith("/api/") and "max-age" not in response.headers.get("Cache-Control", ""):
@@ -120,6 +126,7 @@ class Access(Part):
             if hmac.compare_digest(request.form.get("password", "").encode(), self.settings.password.encode()):
                 session.permanent = True
                 session["authed"] = self.password_mark
+                browser_tag()  # see index
                 return redirect(url_for("index"))
             self.sign_in.failed()  # guesses are limited by count on the whole site, without holding one of its threads
             error = "That password is not right."
@@ -136,6 +143,9 @@ class Access(Part):
 
     @get("/")
     def index(self):
+        # Made here, before the page asks for anything: two requests at once would each make one, the browser would keep
+        # the last, and a file sent under the other would not be found again.
+        browser_tag()
         return render_template(
             "index.html",
             hosted=self.settings.hosted,
@@ -151,4 +161,4 @@ class Access(Part):
         )
 
     def too_large(self, _error):
-        return jsonify(error=f"This file exceeds the {round(self.settings.max_upload_mb)} MB upload limit."), 413
+        return self.site.uploads.too_large()

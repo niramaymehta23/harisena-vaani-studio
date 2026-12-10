@@ -15,12 +15,13 @@ from __future__ import annotations
 import json
 import time
 import urllib.error
-import urllib.request
 from datetime import datetime
 from pathlib import Path
 
+from web.googleapi import GoogleApi
+
 API = "https://run.googleapis.com/v2"
-TOKEN_URL = "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"
+START_WAITS = (5, 20, 60)  # Cloud Run asked to start a job while it allows no more just now: asked again after these
 READ_EVERY_SECONDS = 2.0  # how often the progress file is read
 STATUS_EVERY_SECONDS = 15.0  # how often Cloud Run is asked whether the execution is still running
 FINISH_GRACE_SECONDS = 20.0  # after the execution ends, how long to wait for its last progress write to show up
@@ -35,36 +36,13 @@ def events_file(run_dir: Path, step: str) -> Path:
     return Path(run_dir) / f".job-{step}.json"
 
 
-class CloudRunJobs:
+class CloudRunJobs(GoogleApi):
     """Starts, follows and cancels executions of one Cloud Run job through the Cloud Run Admin API, as the service
     account the website runs as (it needs permission to run and cancel the job)."""
 
     def __init__(self, project: str, region: str, job: str, opener=None, clock=time):
+        super().__init__(opener, clock)
         self.parent = f"projects/{project}/locations/{region}/jobs/{job}"
-        self.open = opener or urllib.request.urlopen
-        self.clock = clock
-        self._token = ("", 0.0)
-
-    def _auth(self) -> str:
-        token, expires = self._token
-        if not token or self.clock.time() > expires - 60:
-            request = urllib.request.Request(TOKEN_URL, headers={"Metadata-Flavor": "Google"})
-            with self.open(request, timeout=10) as response:
-                data = json.loads(response.read())
-            token, expires = data["access_token"], self.clock.time() + float(data.get("expires_in", 300))
-            self._token = (token, expires)
-        return token
-
-    def _call(self, method: str, url: str, body: dict | None = None) -> dict:
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(body).encode() if body is not None else None,
-            method=method,
-            headers={"Content-Type": "application/json"},
-        )
-        request.add_unredirected_header("Authorization", f"Bearer {self._auth()}")  # never on to a redirect's address
-        with self.open(request, timeout=30) as response:
-            return json.loads(response.read() or b"{}")
 
     def start(self, env: dict[str, str], timeout_seconds: int) -> str:
         """Start one execution with these environment variables; return the execution's resource name."""
@@ -153,6 +131,33 @@ class RemoteRun:
             sleep(READ_EVERY_SECONDS)
 
 
+def still_running(jobs, execution: str) -> bool:
+    """Whether an execution a restart left behind still runs. When Cloud Run can't be asked it may, so it counts as
+    running: following one that has ended costs nothing, and letting one go leaves a GPU running. One Cloud Run no
+    longer knows of has ended."""
+    try:
+        return not jobs.status(execution)["done"]
+    except urllib.error.HTTPError as error:
+        return error.code != 404
+    except (OSError, ValueError, KeyError):
+        return True
+
+
+def start_when_allowed(jobs, env, timeout_seconds, stopped=None, sleep=time.sleep) -> str | None:
+    """Start an execution; None when `stopped()` says it isn't wanted any more. Only a start Cloud Run turned down for
+    asking too much at once (429) is asked again: after any other failure the job may have started all the same, and a
+    second one would be paid for too."""
+    for wait in (*START_WAITS, None):
+        if stopped and stopped():
+            return None
+        try:
+            return jobs.start(env, timeout_seconds)
+        except urllib.error.HTTPError as error:
+            if error.code != 429 or wait is None:
+                raise
+        sleep(wait)
+
+
 def run_remote(
     jobs: CloudRunJobs,
     command: list[str],
@@ -163,27 +168,31 @@ def run_remote(
     step: str,
     timeout_seconds: int,
     saved: str | None = None,
+    before_start=None,
     on_execution=None,
     on_finish=None,
+    stopped=None,
     sleep=time.sleep,
 ) -> tuple[int, list[str]]:
     """Run `command` on the job and follow it like a local worker: events go to `on_event`, and the result is the exit
     code and last log lines. `saved` is an execution started before a restart, which is followed again if it is
-    still running. `on_execution(name or None)` records the execution in the run's state; `on_finish(status)` gets
-    the final execution status (for the GPU usage log)."""
+    still running or left its result. `before_start()` is asked just before a new execution is started: it gives
+    anything more the job's environment needs, or raises to call the start off; `stopped()` says whether the run was
+    stopped before it could start. `on_execution(name or None)` records the execution in the run's state;
+    `on_finish(name, status)` gets the final execution status (for the GPU usage log)."""
     progress = events_file(run_dir, step)
     give_up = jobs.clock.time() + timeout_seconds + FOLLOW_GRACE_SECONDS
     execution = None
-    if saved:
-        try:
-            if not jobs.status(saved)["done"]:
-                execution = saved  # still running: follow it instead of starting another one
-        except (OSError, ValueError, KeyError):
-            execution = saved  # can't tell: follow it rather than risk a second GPU job on the same run
+    if saved and (still_running(jobs, saved) or (_read(progress, saved) or {}).get("done")):
+        execution = saved  # still running, or it ended while this website was away and left its result
     if execution is None:
         progress.unlink(missing_ok=True)
         env = {"VAANI_JOB_COMMAND": json.dumps(command), "VAANI_JOB_EVENTS": str(progress)}
-        execution = jobs.start(env, timeout_seconds)
+        if before_start:
+            env.update(before_start())
+        execution = start_when_allowed(jobs, env, timeout_seconds, stopped, sleep)
+        if execution is None:
+            return 1, ["Stopped."]
     if on_execution:
         on_execution(execution)
     run = RemoteRun(jobs, execution)

@@ -3,13 +3,13 @@ folders, merging duplicate recordings, and removing what has expired."""
 
 import subprocess
 import time
+import traceback
 from datetime import datetime, timedelta
 from pathlib import Path
 from threading import Lock, Thread
 
 import transcriber.files.storage as storage
 from transcriber.files.storage import RUN_STAMP
-from web.cloudjobs import RemoteRun
 from web.names import given_title
 from web.parts import ACTIVE, Part
 from web.recordings import fingerprints
@@ -152,8 +152,8 @@ class Upkeep(Part):
     def sweep(self):
         """Delete the talks older than the retention period as a delete does (delete_job, remove_run): one with work
         under way waits for a later sweep, no word fix or RUN_FILE write is under way as its folder goes, and its
-        recording goes only once no other talk uses it. Then stored recordings no talk uses, and pieces of uploads,
-        once older than the retention period too."""
+        recording goes only once no other talk uses it. Then stored recordings no talk uses, and files of uploads no
+        talk was made of, once older than the retention period too."""
         if not self.settings.retention_hours or time.time() - self.last_sweep < SWEEP_EVERY_SECONDS:
             return
         self.last_sweep = time.time()
@@ -201,7 +201,8 @@ class Upkeep(Part):
         used = {job.get("source") for job in self.site.catalogue.all_runs()}
         # Hosted, kept while a run could not be read: it may use one (as remove_run).
         recordings = storage.RECORDINGS.glob("*") if not self.settings.hosted or self.every_run_known() else []
-        for path in [*recordings, *self.site.uploads.upload_folder().glob("*")]:
+        uploads = self.site.uploads
+        for path in [*recordings, *uploads.upload_folder().glob("*"), *uploads.arrivals().glob("*")]:
             try:
                 old = datetime.fromtimestamp(path.stat().st_mtime) < cutoff
             except OSError:
@@ -256,6 +257,11 @@ class Upkeep(Part):
             if old and str(path) not in users and unused(path):
                 path.unlink(missing_ok=True)
 
+    def checking(self) -> bool:
+        """Whether the runs are still being checked against their folders after a start (check_catalogue)."""
+        thread = self.site.app.extensions["asr_reconcile"]
+        return thread is not None and thread.is_alive()
+
     def recover(self):
         """Once per server start, before the first request from someone who may use the site is answered (it passed
         guard_requests), load the runs (the catalogue, when trusted) and resume the work a restart cut short. Requests
@@ -281,11 +287,15 @@ class Upkeep(Part):
             self.tidy_recordings()
         if self.trusted:
             with self.lock:
-                waiting = sorted(Path(job["run_dir"]) for job in self.jobs.values() if job.get("unsettled"))
+                waiting = [Path(job["run_dir"]) for job in self.jobs.values() if job.get("unsettled")]
         else:
             waiting = self.site.catalogue.run_dirs()
-        for run_dir in waiting:
-            self.resume_run(run_dir)
+        # The talks on the GPU job first, as each holds a place there already; then the others in the order added.
+        for run_dir in sorted(waiting, key=lambda run: (not read_meta(run).get("execution"), run.name)):
+            try:
+                self.resume_run(run_dir)
+            except Exception:  # the others still go on; this one at the next start
+                traceback.print_exc()
         if self.trusted:
             self.site.catalogue.save_catalogue()
         if checked:
@@ -297,13 +307,16 @@ class Upkeep(Part):
 
     def resume_run(self, run_dir: Path) -> None:
         """Pick up what a restart cut short in one run, from its RUN_FILE. After MAX_RESUMES restarts in a row it waits
-        for you instead, so a recording that brings the server down cannot keep doing so."""
+        for you instead, so a recording that brings the server down cannot keep doing so. A talk that only waits for a
+        place on the GPU job brings nothing down, so it waits through any number of restarts."""
         meta = read_meta(run_dir)
-        if meta.get("execution") and (meta.get("paused") or meta.get("failed")):
+        execution = meta.get("execution")
+        if execution and (meta.get("paused") or meta.get("failed")):
             # Paused or failed, but its GPU job may still be running (this website restarted mid-stop): end it.
-            if self.site.transcriptions.gpu_job_running(meta["execution"]):
-                Thread(target=RemoteRun(self.gpu_jobs, meta["execution"]).stop, daemon=True).start()
-            self.site.catalogue.drop_meta(run_dir, "execution")
+            if self.site.transcriptions.gpu_job_running(execution):
+                self.site.transcriptions.end_execution(execution, run_dir)
+            else:
+                self.site.catalogue.drop_meta(run_dir, "execution")
             return
         unfinished = meta.get("source") and not meta.get("paused") and not meta.get("failed")
         if not meta.get("pending") and not unfinished:
@@ -312,26 +325,24 @@ class Upkeep(Part):
             job = self.jobs.get(run_id(run_dir)) or self.site.catalogue.restore(run_id(run_dir))
         if not job:
             return
-        if meta.get("execution") and job["status"] == "complete":
+        if execution and job["status"] == "complete":
             # Its GPU job finished while this website was asleep: carry on as if it had just finished here.
             self.site.catalogue.took_in(job)
             self.site.catalogue.drop_meta(run_dir, "execution", "resumes", "failed", "paused")
             if not self.site.steps.output_exists(job, "gujlish"):
                 self.site.steps.queue_stages(job["id"], ("gujlish",))
             return
-        if (
-            job["status"] == "error"
-            and meta.get("execution")
-            and self.site.transcriptions.gpu_job_running(meta["execution"])
-        ):
-            # Still transcribing on the GPU job: follow it again. Not a restart of the work, so not counted.
-            self.site.transcriptions.queue_transcription(job["id"], "Transcribing")
-            return
         transcribe = job["status"] == "error"
+        if transcribe and execution and self.site.transcriptions.gpu_job_running(execution):
+            # Still transcribing on the GPU job: follow it again. Not a restart of the work, so not counted.
+            self.site.transcriptions.queue_transcription(job["id"], "Transcribing", following=execution)
+            return
+        if transcribe and self.gpu_jobs and not execution:
+            self.site.transcriptions.queue_transcription(job["id"], "Queued for transcription")
+            return
         pending = [key for key in meta.get("pending", []) if key in STAGES] if job["status"] == "complete" else []
-        # The rules a step started by hand keeps (start_stage, create_job): Gemini only where it is allowed, and on a
-        # hosted site one transcription running or waiting at a time. A step that may not go on says why, or waits for
-        # you to resume it.
+        # The rule a step started by hand keeps (start_stage): Gemini only where it is allowed. A step that may not go
+        # on says why.
         off = (
             [key for key in pending if needs_gemini(key, meta.get("engine", "auto"))]
             if not self.site.steps.gemini_ready()
@@ -345,9 +356,6 @@ class Upkeep(Part):
                 for key in off:
                     job[key] = {"status": "error", "message": self.site.steps.gemini_off()}
             pending = [key for key in pending if key not in off]
-        if transcribe and self.settings.hosted:
-            with self.lock:
-                transcribe = not self.site.transcriptions.site_busy()
         if not transcribe and not pending:
             return
         if meta.get("resumes", 0) >= MAX_RESUMES:

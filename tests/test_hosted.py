@@ -141,7 +141,6 @@ class TestUploads(HostedBase):
         client = self.app(models=("gujlish",)).test_client()
         self.assertEqual(self.start_job(client, model="flex").status_code, 400)
         self.assertEqual(self.start_job(client, model="gujlish").status_code, 202)
-        self.assertEqual(client.post("/api/uploads").status_code, 429)  # one active run on the site
         page = client.get("/").get_data(as_text=True)
         self.assertNotIn('value="flex"', page)
         self.assertNotIn("Bodhan", page)

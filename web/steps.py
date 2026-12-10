@@ -3,6 +3,7 @@ They run on their own queue, so a translation never waits for a transcription or
 
 import sys
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
@@ -28,6 +29,7 @@ from web.workers import (
 )
 
 STOPPED = "Stopped. Start it again to continue where it left off."
+FAULT_HERE = "The site could not finish this step. Start it again."
 
 
 def stage_command(transcript_json, key, engine="auto", recording=None):
@@ -59,6 +61,7 @@ class Steps(Part):
         self.workers = {}  # (job id, step) -> its running process
         self.tasks = {}  # (job id, step) -> the queued task allowed to run it; stopping or queueing again changes it
         self.stopping = {}  # (job id, step) -> why its process is being stopped: "pause", "stop" or "delete"
+        self.queued = set()  # the tasks handed to `text` and not finished
 
     def started_worker(self, job_id, step, worker):
         """Keep a running process so it can be stopped, and stop it at once if that was asked before it started."""
@@ -76,6 +79,15 @@ class Steps(Part):
                 del self.tasks[(job_id, step)]
             return self.stopping.pop((job_id, step), None)
 
+    def stop_asked(self, job_id, step) -> bool:
+        with self.lock:
+            return (job_id, step) in self.stopping
+
+    def under_way(self) -> bool:
+        """Whether any step after transcription runs or waits to."""
+        with self.lock:
+            return bool(self.queued)
+
     def set_stage(self, job, key, **fields):
         with self.lock:
             job.setdefault(key, {}).update(fields)
@@ -86,6 +98,7 @@ class Steps(Part):
         # that found it idle has written before it starts, and later saves wait until it is written (make_changes).
         with self.edit_lock if "gujlish" in keys else nullcontext(), self.lock:
             job = self.jobs[job_id]
+            self.queued.add(token)
             for key in keys:
                 self.tasks[(job_id, key)] = token
                 job[key] = {"status": "queued", "progress": None, "message": "Waiting to start…"}
@@ -95,8 +108,35 @@ class Steps(Part):
             meta["pending"] = sorted({*meta.get("pending", []), *keys})
             meta["engine"] = engine
 
-        self.site.catalogue.update_meta(job["run_dir"], change)
-        self.text.submit(self.run_stages, job_id, steps, token)
+        try:
+            self.site.catalogue.update_meta(job["run_dir"], change)
+            self.text.submit(self.run_queued, job_id, steps, token)
+        except BaseException:
+            self.broke_down(job_id, keys, token)
+            raise
+
+    def run_queued(self, job_id, steps, token):
+        try:
+            self.run_stages(job_id, steps, token)
+        except Exception:
+            traceback.print_exc()
+            self.broke_down(job_id, [key for key, _ in steps], token)
+        finally:
+            with self.lock:
+                self.queued.discard(token)
+
+    def broke_down(self, job_id, keys, token) -> None:
+        """A fault on this site, not in the talk, ended these steps: say so, rather than show them under way for ever."""
+        with self.lock:
+            self.queued.discard(token)
+            job = self.jobs.get(job_id)  # None: deleted meanwhile
+            for key in keys:
+                if self.tasks.get((job_id, key)) == token:
+                    del self.tasks[(job_id, key)]
+                    self.workers.pop((job_id, key), None)
+                    self.stopping.pop((job_id, key), None)  # or its next start would be stopped
+                if job and busy(job, key):
+                    job[key] = {"status": "error", "progress": None, "message": FAULT_HERE}
 
     def run_stage(self, job_id, key, command, token) -> bool:
         """Run a stage's worker script as a subprocess, mirroring its progress events into the job. True when done."""

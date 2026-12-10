@@ -23,7 +23,7 @@ function grab(name) {
   }
 }
 const line = re => src.split('\n').filter(l => re.test(l)).join('\n');
-const consts = line(/^const (ACTIVE|STAGE_KEYS|running|busyRun|IDLE_MS)\b/);
+const consts = line(/^const (ACTIVE|STAGE_KEYS|running|busyRun|IDLE_MS|uploads|shownUploads|sendingNow)\b/);
 async function scenario(s) {
   const timers = [];
   let fetches = 0;
@@ -38,10 +38,11 @@ async function scenario(s) {
     return { ok: true, status: 200, json: async () => s.runs };
   };
   const signedOut = () => false, renderRuns = () => {}, loadUsage = () => {}, SERVER = 'the server';
-  let runs = s.shown || [], upload = s.upload || null, runsTimer = null, wasBusy = false, napping = false;
+  let runs = s.shown || [], runsTimer = null, wasBusy = false, napping = false;
   let runsFailures = s.failures || 0;
   let lastActivity = Date.now() - (s.idleMinutes || 0) * 60000;
-  eval(consts + '\n' + ['awake', 'later', 'lostConnection', 'loadRuns'].map(grab).join('\n'));
+  const added = 'uploads.push(...(s.uploads || []));';  // in there, where the page's constants are
+  eval([consts, ...['awake', 'later', 'lostConnection', 'loadRuns'].map(grab), added].join('\n'));
   await loadRuns();
   return { fetches, scheduled: timers, notice: $('run-notice').textContent };
 }
@@ -58,8 +59,8 @@ CASES = {
     "idle_empty": {"runs": []},
     "transcribing": {"runs": [{"status": "transcribing"}]},
     "translating": {"runs": [{"status": "complete", "translation": {"status": "running"}}]},
-    "uploading": {"runs": [], "upload": {"name": "talk.mp3"}},
-    "upload_failed": {"runs": [], "upload": {"name": "talk.mp3", "error": "The upload did not finish."}},
+    "uploading": {"runs": [], "uploads": [{"name": "talk.mp3"}]},
+    "upload_failed": {"runs": [], "uploads": [{"name": "talk.mp3", "error": "The upload did not finish."}]},
     "server_error_while_busy": {"shown": [{"status": "transcribing"}], "fail": True},
     "server_down_while_busy": {"shown": [{"status": "transcribing"}], "fail": True, "failures": 5},
     "busy_but_hidden": {"runs": [{"status": "transcribing"}], "hidden": True},

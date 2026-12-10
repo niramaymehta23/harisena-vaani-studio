@@ -4,11 +4,13 @@
 Runs the worker command the website passed in VAANI_JOB_COMMAND, printing its output to the job's logs, and keeps a
 small progress file (VAANI_JOB_EVENTS) in the run's folder on the shared storage bucket up to date for the website.
 It also keeps this run's GPU usage file current, so a run that is killed or times out is still counted. When Cloud
-Run cancels the execution (Pause, Stop or Delete on the site), the worker is stopped and its progress kept.
+Run cancels the execution (Pause, Stop or Delete on the site), the worker is stopped and its progress kept. Last, it
+runs the wake-up the website booked (VAANI_JOB_WAKE, web/wakeups.py), so a site nobody has open takes the result in.
 """
 
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -19,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from transcriber.files.textutil import EVENT_PREFIX, write_json  # noqa: E402
 from web import usage  # noqa: E402
+from web.googleapi import TASKS_API, GoogleApi  # noqa: E402
 from web.settings import MODELS  # noqa: E402
 
 KEEP_EVENTS = 50  # the progress file holds the latest events; the website reads it every couple of seconds
@@ -30,6 +33,7 @@ TRANSCRIBE = Path(__file__).resolve().with_name("transcribe.py")
 # The flags the website gives a transcription (web/transcriptions.py, process), and whether each takes a value.
 FLAGS = {"--mode": True, "--output-dir": True, "--dictionary": True, "--progress-json": False}
 MODES = {"mixed", "native"}
+WAKE_TASK = re.compile(r"projects/[\w.:-]+/locations/[\w-]+/queues/[\w-]+/tasks/[\w-]+", re.ASCII)
 
 
 def checked(command, progress: Path) -> list[str]:
@@ -58,6 +62,23 @@ def checked(command, progress: Path) -> list[str]:
             index += 1
         index += 1
     return [sys.executable, *command[1:]]
+
+
+def run_now(task: str) -> None:
+    """Have Cloud Tasks run a task booked for later at once."""
+    GoogleApi()._call("POST", f"{TASKS_API}/{task}:run", {})
+
+
+def wake_site() -> None:
+    """Run the wake-up the website booked for this job. When that fails it still comes at the time it was booked for, so
+    nothing here may change how the transcription ended."""
+    task = os.environ.get("VAANI_JOB_WAKE", "")
+    if not WAKE_TASK.fullmatch(task):
+        return
+    try:
+        run_now(task)
+    except (OSError, ValueError, KeyError) as error:
+        print(f"Could not wake the website now ({error}); it is woken later.", flush=True)
 
 
 def main() -> int:
@@ -93,6 +114,7 @@ def main() -> int:
         state.update(done=True, code=2, logs=[f"Error: Refused the transcription command: {error}."])
         print(state["logs"][-1], flush=True)
         save(force=True)
+        wake_site()
         return 2
     worker = subprocess.Popen(
         command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True
@@ -125,6 +147,7 @@ def main() -> int:
         time.sleep(wait)
         if save(force=True):
             break
+    wake_site()
     return code
 
 

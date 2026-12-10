@@ -1,5 +1,6 @@
-"""The upload server. Transcription runs on a GPU queue, one recording at a time; Gujlish, English and summaries run
-on a separate queue, so a translation never waits for a transcription or the reverse.
+"""The upload server. Transcription runs on a GPU queue, several recordings at once where there is a GPU job and one
+where there is not; Gujlish, English and summaries run on a separate queue, so a translation never waits for a
+transcription or the reverse.
 
 Each run keeps a small state file in its folder (RUN_FILE). A restarted server still lists every run, opens it by the
 same id, and picks up work a restart cut short. Hosted on Cloud Run, the machine can be replaced at any time.
@@ -20,9 +21,11 @@ from web.site import Site
 
 
 def create_app(
-    *, executor=None, settings: Settings | None = None, gpu_jobs=None, embedder=None, answer_llm=None
-) -> Flask:
-    """`embedder` and `answer_llm` stand in for Gemini in search (tests); otherwise Gemini is used where allowed."""
+    *, executor=None, settings: Settings | None = None, gpu_jobs=None, bucket=None, wake_tasks=None, embedder=None,
+    answer_llm=None,
+) -> Flask:  # fmt: skip
+    """The rest stand in for Google's services in tests: `gpu_jobs`, `bucket` and `wake_tasks` for the GPU job, the
+    storage bucket and Cloud Tasks; `embedder` and `answer_llm` for Gemini in search."""
     settings = settings or Settings.from_env()
     app = Flask(__name__)
     app.config["MAX_CONTENT_LENGTH"] = int(settings.max_upload_mb * 1024**2) + 1024**2
@@ -33,7 +36,11 @@ def create_app(
         SESSION_COOKIE_SECURE=settings.hosted,
         PERMANENT_SESSION_LIFETIME=timedelta(days=30),
     )
-    site = Site(app, settings, executor, gpu_jobs, embedder, answer_llm)
+    site = Site(
+        app, settings, executor, gpu_jobs=gpu_jobs, bucket=bucket, wake_tasks=wake_tasks, embedder=embedder,
+        answer_llm=answer_llm,
+    )  # fmt: skip
+    app.extensions["asr_site"] = site
     app.extensions["asr_search"] = site.searcher
     app.extensions["asr_jobs"] = site.jobs
     app.extensions["asr_settings"] = settings
@@ -41,7 +48,6 @@ def create_app(
     app.extensions["asr_sign_in"] = site.access.sign_in
     app.before_request(site.access.guard_requests)
     app.after_request(site.access.secure_headers)
-    app.teardown_request(site.transcriptions.free_place)
     app.register_error_handler(413, site.access.too_large)
     for part in site.parts:
         part.add_routes(app)

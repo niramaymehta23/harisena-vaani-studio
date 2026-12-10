@@ -111,6 +111,66 @@ class TestDeploy(DeployScriptBase):
         self.run_script("deploy.sh", self.SITE, GEMINI_CALLS_PER_DAY="300")
         self.assertIn("VAANI_GEMINI_CALLS_PER_DAY=300", self.website())
 
+    def test_the_site_gets_the_bucket_the_queue_and_its_own_address(self):
+        self.run_script("deploy.sh", self.SITE)
+        settings = self.website().split("--set-env-vars ")[1].split(" ")[0].split(",")
+        for setting in (
+            "VAANI_BUCKET=test-project-gujlish-data",
+            "VAANI_WAKE_QUEUE=gujarati-transcriber-wake",
+            "VAANI_SITE_URL=https://gujarati-transcriber-123456.asia-southeast1.run.app",
+            "VAANI_GPUS=3",
+        ):
+            self.assertIn(setting, settings)
+        (job,) = self.called("gcloud run jobs deploy")
+        self.assertNotIn("VAANI_WAKE_QUEUE", job)  # a job is handed the one task it runs, with each run
+
+    def test_the_wake_up_queue_is_made_once_and_kept_up_to_date(self):
+        missing = ("tasks queues describe", 1, "ERROR: (gcloud.tasks.queues.describe) NOT_FOUND: Queue does not exist.")
+        for answers, action in (([missing, *self.SITE], "create"), (self.SITE, "update")):
+            with self.subTest(action=action):
+                self.calls.write_text("", encoding="utf-8")
+                result = self.run_script("deploy.sh", answers)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                calls = self.calls.read_text(encoding="utf-8").splitlines()
+                (queue,) = [n for n, call in enumerate(calls) if call.startswith(f"gcloud tasks queues {action} ")]
+                self.assertIn("gujarati-transcriber-wake", calls[queue])
+                self.assertIn("--max-attempts 12", calls[queue])  # a wake-up nobody answers is not asked for ever
+                (site,) = [n for n, call in enumerate(calls) if call.startswith("gcloud run deploy")]
+                self.assertLess(queue, site)
+                grants = self.called("gcloud tasks queues add-iam-policy-binding gujarati-transcriber-wake")
+                roles = [grant.split("--role ")[1] for grant in grants]
+                self.assertEqual(roles, ["roles/cloudtasks.enqueuer", "roles/cloudtasks.taskRunner"])
+
+    def test_a_queue_that_cannot_be_checked_stops_the_deploy(self):
+        error = "ERROR: (gcloud.tasks.queues.describe) PERMISSION_DENIED: no access"
+        result = self.run_script("deploy.sh", [("tasks queues describe", 1, error), *self.SITE])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(error, result.stderr)
+        self.assertEqual(self.called("gcloud tasks queues create"), [])
+        self.assertEqual(self.called("gcloud run deploy"), [])
+
+    def test_nothing_is_deployed_while_a_recording_is_being_transcribed(self):
+        """The old website goes on following it beside the new one, and both would start the next one waiting."""
+        running = ("executions list", 0, "gpu-2,")  # its name, and no time it ended
+        result = self.run_script("deploy.sh", [running, *self.SITE])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gpu-2", result.stderr)
+        self.assertEqual(self.called("gcloud builds"), [])
+        self.assertEqual(self.called("gcloud run deploy"), [])
+        for answers, settings in (
+            ([("executions list", 0, "gpu-1,2026-12-10T00:47:39.384338Z"), *self.SITE], {}),
+            ([running, *self.SITE], {"ALLOW_RUNNING": "1"}),
+        ):
+            with self.subTest(**settings):
+                self.calls.write_text("", encoding="utf-8")
+                self.assertEqual(self.run_script("deploy.sh", answers, **settings).returncode, 0)
+                calls = self.calls.read_text(encoding="utf-8").splitlines()
+                asked = [n for n, call in enumerate(calls) if "executions list" in call]
+                self.assertEqual(len(asked), 0 if settings else 2)
+                if asked:  # before the build, and again after it
+                    (build,) = [n for n, call in enumerate(calls) if call.startswith("gcloud builds submit")]
+                    self.assertTrue(asked[0] < build < asked[1])
+
     def test_a_secret_that_cannot_be_checked_stops_the_deploy(self):
         errors = (
             "ERROR: (gcloud.secrets.describe) PERMISSION_DENIED: Permission 'secretmanager.secrets.get' denied.",
