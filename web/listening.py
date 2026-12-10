@@ -27,12 +27,16 @@ class Listening(Part):
         self.aligner: dict = {}  # "model": the Aligner (None when it can't load), loaded the first time a word is played
         self.aligned: dict = {}  # word times of lines aligned here, by transcript and line
 
-    def line_word_times(self, transcript_json: Path, segment: dict, recording: Path) -> list[dict] | None:
-        """When each word of a transcript line is said: from the caption step's alignment, else by aligning the line
-        now (about half a second on the CPU, plus loading the model the first time), else None."""
-        saved = align.load_word_times(transcript_json, [segment])[0]
-        if saved:
+    def line_word_times(self, transcript_json: Path, segment: dict, recording: Path, ahead=False) -> list[dict] | None:
+        """When each word of a transcript line is said: from the times saved with the transcript, carried over to the
+        words of a line fixed since, else by aligning the line now (about half a second on the CPU, plus loading the
+        model the first time). Empty when the line can't be timed, and None when that isn't known: `ahead` of ▶ no model
+        is loaded for it, as that keeps this site's one CPU busy for seconds and you may never press it."""
+        saved = align.load_word_times(transcript_json, [segment], carry=True)[0]
+        if saved is not None:
             return saved
+        if ahead and "model" not in self.aligner:
+            return None
         key = json.dumps([str(transcript_json), segment["start"], segment["end"], segment["text"]], ensure_ascii=False)
         with self.align_lock:
             if key not in self.aligned:
@@ -41,14 +45,14 @@ class Listening(Part):
                         self.aligner["model"] = align.Aligner()
                     except (ImportError, OSError, RuntimeError, ValueError):
                         self.aligner["model"] = None
-                times = None
+                times = []
                 if self.aligner["model"] is not None:
                     start, end = float(segment["start"]), float(segment["end"])
                     try:
                         samples = align.read_audio(recording, start, end)
-                        times = self.aligner["model"].align(samples, start, end, segment["text"])
+                        times = self.aligner["model"].align(samples, start, end, segment["text"]) or []
                     except (OSError, RuntimeError, ValueError):
-                        times = None
+                        times = []
                 if len(self.aligned) >= 1000:
                     self.aligned.clear()
                 self.aligned[key] = times
@@ -58,7 +62,8 @@ class Listening(Part):
     def word_audio(self, job_id):
         """The moment words [start, end) of a line are said, as a short WAV, so a fix or a dictionary suggestion can
         be judged by ear. When the words can't be timed, their place in the line is estimated and more audio is
-        kept around them (the X-Word-Timing header says which)."""
+        kept around them (the X-Word-Timing header says which). With `ahead`, the page asks before ▶ is pressed, and
+        the answer is empty (204) when the sound would take long to find."""
         with self.lock:
             job = dict(self.site.catalogue.find_job(job_id))
         try:
@@ -73,8 +78,10 @@ class Listening(Part):
         segment = segments[number] if 0 <= number < len(segments) else {}
         if not 0 <= start < end <= len(segment.get("text", "").split()):
             return jsonify(error="This part of the transcript has changed. Reload the page and try again."), 409
-        times = self.line_word_times(transcript_json, segment, recording)
-        exact = times is not None
+        times = self.line_word_times(transcript_json, segment, recording, ahead="ahead" in request.args)
+        if times is None:
+            return "", 204
+        exact = bool(times)
         if not exact:
             times = align.estimate_times(segment["text"], float(segment["start"]), float(segment["end"]))
         pad = WORD_PAD if exact else ROUGH_PAD
@@ -83,8 +90,8 @@ class Listening(Part):
         if audio is None:
             return jsonify(error="Could not cut this part of the recording."), 500
         response = send_file(BytesIO(audio), mimetype="audio/wav", download_name="words.wav")
+        # Kept by no cache: the address names the words by their place in the line, and a fix may put others there.
         response.headers["X-Word-Timing"] = "aligned" if exact else "estimated"
-        response.headers["Cache-Control"] = "private, max-age=300"
         return response
 
     @get("/api/jobs/<job_id>/moment")

@@ -690,7 +690,7 @@ function renderView() {
   }
   $('youtube').hidden = !current.youtube;
   if (current.youtube) { $('yt-title').textContent = current.youtube.title; $('yt-description').textContent = current.youtube.description; }
-  updateExports(); updateGujlishBar(); updateDock();
+  updateExports(); updateGujlishBar(); updateDock(); updateUndo();
 }
 
 // ---- The sheet: one line per segment, each word its own element, so word N of a line is the same word in every
@@ -1577,7 +1577,7 @@ function fillEditor(keepTyped) {
   $('ed-left').disabled = sel.start === 0;
   $('ed-right').disabled = sel.end >= segmentWords(sel.seg, false).length;
   stopWords(); $('ed-play-note').textContent = '';
-  describeEdit(); markSelection(); placeEditor();
+  describeEdit(); markSelection(); placeEditor(); prepareSound();
 }
 function openEditor() {
   touched = { gu: false, latin: false }; $('ed-suggest').replaceChildren(); $('ed-error').textContent = '';
@@ -1599,7 +1599,7 @@ function openEditor() {
 }
 function closeEditor(refocus = false) {
   const was = sel, hadFocus = $('editor').contains(document.activeElement);
-  stopWords(); sel = null;
+  stopWords(); dropSound(); sel = null;
   if ($('editor').parentElement !== $('editor-home')) $('editor-home').append($('editor'));
   markSelection();
   if (was && (refocus || hadFocus)) focusWord($('sheet').querySelector(`.words[data-seg="${was.seg}"] .w[data-i="${was.start}"]`));
@@ -1632,7 +1632,43 @@ $('ed-dismiss').addEventListener('click', () => {
   if (!hint) return;
   makeChange({ kind: 'dismiss', segment: sel.seg, start: hint.start, end: hint.end, rule: hint.rule });
 });
-// ▶ in the fixer: hear just the chosen words, cut from the recording where they are said.
+// ▶ in the fixer: hear just the chosen words, cut from the recording where they are said. Their sound is asked for a
+// moment after they are chosen (ahead), so it is usually there by the time you press ▶. A talk from before the GPU job
+// timed the words has none ready: its sound is only found when you press ▶.
+const SOUND_WAIT_MS = 250, SOUND_AGAIN_MS = 1000;
+let soundTimer = null, wordSound = null;  // { key, stop, sound }: for which words, how to stop it, and its promise
+function askSound(ahead = false) {
+  // A fix on its way is in the key: until it is saved, the server may cut the words that were there before it.
+  const { seg, start, end } = sel, key = JSON.stringify([jobId, seg, start, end, current.segments[seg].text, pendingFor(jobId)]);
+  if (wordSound && wordSound.key === key) return ahead ? wordSound.sound : wordSound.sound.then(sound => sound.later ? askSound() : sound);
+  dropSound();
+  const stop = new AbortController(), asked = { key, stop, sound: null };
+  asked.sound = (async () => {
+    const response = await fetch(`/api/jobs/${jobId}/word-audio?${new URLSearchParams({ segment: seg, start, end, ...(ahead && { ahead: 1 }) })}`, { signal: stop.signal });
+    if (signedOut(response)) return { error: '' };
+    if (response.status === 204) return { later: true };
+    if (!response.ok) return { error: (await response.json().catch(() => ({}))).error || 'Could not play this part.' };
+    return { rough: response.headers.get('X-Word-Timing') === 'estimated', blob: await response.blob() };
+  })().catch(() => ({ error: 'Could not play this part.' })).then(sound => {
+    if (!sound.blob && wordSound === asked) wordSound = null;  // asked again when you press ▶
+    return sound;
+  });
+  wordSound = asked;
+  return asked.sound;
+}
+function dropSound() {
+  clearTimeout(soundTimer);
+  if (wordSound) wordSound.stop.abort();
+  wordSound = null;
+}
+function prepareSound(wait = SOUND_WAIT_MS) {
+  clearTimeout(soundTimer);
+  soundTimer = setTimeout(() => {
+    if (!sel) return;
+    // The server finds the words by their place in its own line, which reads as here once the fixes are saved.
+    if (pendingFor(jobId)) prepareSound(SOUND_AGAIN_MS); else askSound(true);
+  }, wait);
+}
 let wordAudio = null, wordTicket = 0;
 function stopWords() {
   wordTicket++;
@@ -1647,15 +1683,9 @@ $('ed-play').addEventListener('click', async () => {
   const ticket = wordTicket, button = $('ed-play');
   button.classList.add('busy'); $('ed-play-note').textContent = 'Finding the words in the recording…';
   try {
-    const params = new URLSearchParams({ segment: sel.seg, start: sel.start, end: sel.end });
-    const response = await fetch(`/api/jobs/${jobId}/word-audio?${params}`);
-    if (signedOut(response) || ticket !== wordTicket) return;
-    if (!response.ok) {
-      const data = await response.json().catch(() => ({}));
-      $('ed-play-note').textContent = data.error || 'Could not play this part.'; return;
-    }
-    const rough = response.headers.get('X-Word-Timing') === 'estimated', blob = await response.blob();
+    const { error, rough, blob } = await askSound();
     if (ticket !== wordTicket) return;
+    if (!blob) { $('ed-play-note').textContent = error; return; }
     wordAudio = new Audio(URL.createObjectURL(blob));
     wordAudio.addEventListener('ended', () => { if (ticket === wordTicket) stopWords(); });
     $('ed-play-note').textContent = rough ? 'Couldn’t pin these words down exactly, so you’ll hear a little around them.' : '';
@@ -1730,13 +1760,42 @@ function saveEdit() {
 // it, and saves it in the background. A change the server refuses goes back, with its reason.
 function makeChange(change) {
   const { seg, start } = sel;
+  change.id = newId();  // the change's name: what undoes it, and how the server knows it when sent twice
   change.line = current.segments[change.segment].text;  // the line as seen: the server refuses it if its line differs
-  if (!applyChange(current, change)) { closeEditor(); notice(LINE_CHANGED); return; }
+  if (!changeTalk(current, change)) { closeEditor(); notice(LINE_CHANGED); return; }
   refreshTexts(current);
   closeEditor(); renderView();
   focusWord($('sheet').querySelector(`.words[data-seg="${seg}"] .w[data-i="${start}"]`));
   queueChange(change);
 }
+// Undo takes back the talk's latest change, then the one before it, however long ago it was made. `undo` in a talk holds
+// its latest changes, the last one first in line: what each was, and its lines before it (web/undo.py).
+const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');  // randomUUID needs https
+const lastChange = () => (current && current.segments && view !== 'summary' && (current.undo || []).at(-1)) || null;
+const changeName = change => change.was === 'dismiss' || change.kind === 'dismiss' ? `“${change.heard}” kept as heard` : `“${change.heard}” → “${change.correct}”`;
+function undoLast() {
+  const last = lastChange();
+  if (!last) return;
+  const change = { kind: 'undo', id: last.id, segment: last.segment, was: last.kind, heard: last.heard, correct: last.correct };
+  changeTalk(current, change);
+  refreshTexts(current);
+  if (sel && change.lines.includes(sel.seg)) closeEditor();
+  renderView();
+  if (!sel) focusWord($('sheet').querySelector(`.words[data-seg="${last.segment}"] .w[data-i="${last.start}"]`));
+  queueChange(change);
+}
+function updateUndo() {
+  const last = lastChange();
+  $('undo-button').hidden = !last;
+  if (last) $('undo-button').title = `Undo ${changeName(last)}`;
+}
+$('undo-button').addEventListener('click', undoLast);
+// Cmd+Z or Ctrl+Z, except where you type: there the browser takes back the typing.
+document.addEventListener('keydown', e => {
+  if (e.key.toLowerCase() !== 'z' || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.repeat) return;
+  if (page !== 'run' || $('modal').open || !lastChange() || document.activeElement?.closest('input, textarea, select')) return;
+  e.preventDefault(); undoLast();
+});
 function matchPlaces(segments, heard) {  // transcriber.speech.edits.matches: [segment, start] of each, not overlapping
   const key = words(heard).map(wordKey), found = [];
   segments.forEach((segment, number) => {
@@ -1802,6 +1861,32 @@ function applyChange(talk, change) {
   change.lines = [...new Set(places.map(([number]) => number))]; change.places = places.length;
   return true;
 }
+// Make `change` to `talk`, a fix, a dismissal or an undo, and keep what it replaced for undo. False when it can't be made.
+function changeTalk(talk, change) {
+  if (change.kind === 'undo') return takeBack(talk, change);
+  const was = copyTalk(talk);
+  if (!applyChange(talk, change)) return false;
+  const { id, kind, segment, start, end } = change, line = was.segments[segment];
+  const hint = kind === 'dismiss' && line.suggestions.find(item => item.start === start && item.end === end && item.rule === change.rule);
+  const lines = change.lines.map(number => {
+    const { text, fixes, suggestions } = was.segments[number];
+    return { segment: number, text, fixes, suggestions, gujlish: was.gujlish_tokens && was.gujlish_tokens[number] };
+  });
+  talk.undo = [...was.undo, { id, kind, segment, start, heard: words(line.text).slice(start, end).join(' '), correct: hint ? hint.correct : change.correct, lines }];
+  return true;
+}
+// Make an undo: the latest change's lines as they were. False when that change is not the latest here.
+function takeBack(talk, change) {
+  const last = (talk.undo || []).at(-1);
+  if (!last || last.id !== change.id) return false;
+  talk.undo = talk.undo.slice(0, -1);
+  for (const { segment, text, fixes, suggestions, gujlish } of last.lines) {
+    Object.assign(talk.segments[segment], { text, fixes, suggestions });
+    if (talk.gujlish_tokens) talk.gujlish_tokens[segment] = gujlish ? [...gujlish] : words(text).map(() => '…');
+  }
+  change.lines = last.lines.map(line => line.segment);
+  return true;
+}
 // The transcript and Gujlish as one text each (copy and export), as the server writes them, after changes.
 function refreshTexts(talk) {
   talk.text = talk.segments.map(segment => (segment.text || '').trim()).filter(Boolean).join(' ') + '\n';
@@ -1811,9 +1896,11 @@ function copyTalk(talk) {
   return {
     ...talk, segments: talk.segments.map(segment => ({ ...segment, fixes: segment.fixes || [], suggestions: segment.suggestions || [] })),
     gujlish_tokens: talk.gujlish_tokens && talk.gujlish_tokens.map(tokens => [...tokens]),
+    undo: talk.undo || [],
   };
 }
-const describeChange = (change, reason) => change.kind === 'dismiss' ? `Couldn’t dismiss the suggestion: ${reason}`
+const describeChange = (change, reason) => change.kind === 'undo' ? `Couldn’t undo ${changeName(change)}: ${reason}`
+  : change.kind === 'dismiss' ? `Couldn’t dismiss the suggestion: ${reason}`
   : `Couldn’t save “${change.heard}” → “${change.correct}”: ${reason}`;
 // `talk` as the server gave it becomes the one on screen, with the changes not yet saved on top. A change that no
 // longer applies goes, named, unless the server may have it already (sent and not yet answered). An open fixer stays
@@ -1829,7 +1916,7 @@ function takeServer(talk) {
   if (box && box.waiting.length) {
     const unsure = Math.max(box.sending, box.lost), kept = [];
     box.waiting.forEach((change, i) => {
-      if (applyChange(current, change) || i < unsure) kept.push(change);
+      if (changeTalk(current, change) || i < unsure) kept.push(change);
       else said.push(describeChange(change, 'Its words changed before it was saved.'));
     });
     box.waiting = kept;
@@ -1861,6 +1948,7 @@ function queueChange(change) {
 const SENT = {
   fix: ['kind', 'segment', 'start', 'end', 'heard', 'correct', 'correct_gujlish', 'everywhere', 'remember', 'always', 'line'],
   dismiss: ['kind', 'segment', 'start', 'end', 'rule', 'line'],
+  undo: ['kind', 'id'],
 };
 // Send the talk's oldest waiting changes (at most CHANGES_LIMIT) and take in the answer. A lost answer or a busy
 // server keeps them and tries again after 1 s, then 2, 4 and 8, then every 10 s, pausing while you are away.
@@ -1871,11 +1959,13 @@ async function sendChanges(box) {
   const batch = box.waiting.slice(0, box.lost || CHANGES_LIMIT);
   if (!batch.length) return;
   const expected = box.lost && box.server ? copyTalk(box.server) : null;
-  if (expected) for (const change of batch) applyChange(expected, change);
+  if (expected) for (const change of batch) changeTalk(expected, change);
   box.sending = batch.length; changesEpoch++;
   let response = null, data = {};
   try {
-    response = await postJson(`/api/jobs/${box.id}/changes`, { changes: batch.map(change => Object.fromEntries(SENT[change.kind].map(key => [key, change[key]]))) });
+    response = await postJson(`/api/jobs/${box.id}/changes`, {
+      changes: batch.map(change => Object.fromEntries(SENT[change.kind].map(key => [key, change[key]]))), ids: batch.map(change => change.id),
+    });
     if (response.status === 401) { box.sending = 0; changesEpoch++; }  // kept, and sent with the next change made here
     if (signedOut(response)) return;
     data = await response.json().catch(() => ({}));
@@ -1894,15 +1984,20 @@ async function sendChanges(box) {
   }
   box.wait = 0; box.lost = 0;
   if (expected) pollAfterSave = true;  // what the lost answer would have said: the talk is read again
-  const refused = [], saved = new Set();  // [change, reason]; lines read as made by a change found saved
+  const refused = [], saved = new Set(), undone = [];  // [change, reason]; lines read as made by a change found saved
   if (response.ok) {
     const results = data.results || [], lines = new Map((data.lines || []).map(line => [line.segment, line]));
     const same = n => ['text', 'fixes', 'suggestions'].every(key => JSON.stringify(lines.get(n)[key]) === JSON.stringify(expected.segments[n][key]));
     batch.forEach((change, i) => {
       const result = results[i] || { ok: false, error: 'Not saved.' };
-      if (result.ok) box.note = savedNote(change, result);
+      if (result.ok) {
+        box.note = savedNote(change, result);
+        if (change.kind === 'undo') undone.push(change);
+        // The server no longer knows what it undid then, so the answer lacks its lines: the talk is read again.
+        if (change.kind === 'undo' && !(change.lines || []).some(n => lines.has(n))) pollAfterSave = true;
+      }
       // Its line reads as it would with the change made: saved before. (The answer may leave out its other lines.)
-      else if (expected && lines.has(change.segment) && change.lines.every(n => !lines.has(n) || same(n))) {
+      else if (expected && change.kind !== 'undo' && lines.has(change.segment) && change.lines.every(n => !lines.has(n) || same(n))) {
         box.note = savedNote(change, null);
         for (const n of change.lines) if (!lines.has(n)) saved.add(n);
       } else refused.push([change, result.error]);
@@ -1926,8 +2021,11 @@ async function sendChanges(box) {
   // Later changes picked in a refused change's lines were made on top of it: they go back with it, and so do the ones
   // after those, picked in their lines (web/fixes.py, apply_change, holds them back so within a batch).
   const held = new Set(refused.flatMap(([change]) => change.lines || [change.segment])), kept = [];
+  const gone = new Set(refused.map(([change]) => change.id));
   for (const change of box.waiting) {
-    if (!held.has(change.segment)) { kept.push(change); continue; }
+    if (change.kind === 'undo' && gone.has(change.id)) continue;  // what it was to undo was never made
+    if (change.kind === 'undo' || !held.has(change.segment)) { kept.push(change); continue; }
+    gone.add(change.id);
     refused.push([change, HELD_BACK]);
     for (const n of change.lines || [change.segment]) held.add(n);
   }
@@ -1935,6 +2033,7 @@ async function sendChanges(box) {
   const told = refused.map(([change, reason]) => describeChange(change, reason));
   if (response.ok && box.server) {  // the server's copy with the answer's lines in, and those found saved
     const talk = copyTalk(box.server);
+    for (const change of undone) takeBack(talk, change);
     for (const line of data.lines || []) {
       if (!talk.segments[line.segment]) continue;
       Object.assign(talk.segments[line.segment], { text: line.text, fixes: line.fixes, suggestions: line.suggestions });
@@ -1944,7 +2043,7 @@ async function sendChanges(box) {
       talk.segments[n] = { ...expected.segments[n] };
       if (talk.gujlish_tokens) talk.gujlish_tokens[n] = [...expected.gujlish_tokens[n]];
     }
-    for (const key of ['rev', 'english_stale', 'captions_stale', 'summary_stale']) if (key in data) talk[key] = data[key];
+    for (const key of ['undo', 'rev', 'english_stale', 'captions_stale', 'summary_stale']) if (key in data) talk[key] = data[key];
     refreshTexts(talk);
     box.server = talk;
   }
@@ -1961,15 +2060,16 @@ function nextChanges(box, shownTalk) {
   if (box.waiting.length) { if (shownTalk) saveMark('Saving…'); sendChanges(box); }
   else {
     outbox.delete(box.id); watchLeaving();
-    if (shownTalk) { if (box.note) note(`Saved · ${box.note}`); else saveMark(''); }
+    if (shownTalk) { if (box.note) note(box.note); else saveMark(''); }
   }
   if (pollAfterSave && box.id === jobId && !unsureFor(box.id)) { pollAfterSave = false; pollFailures = 0; poll(); }
 }
 const talkName = id => displayName(runs.find(run => run.id === id)) || 'a talk';
 function savedNote(change, result) {
-  if (change.kind === 'dismiss') return 'Kept as heard · your dictionary notes this place as one where the fix was wrong';
+  if (change.kind === 'undo') return change.was === 'dismiss' ? 'Undone · the suggestion is back' : `Undone · “${change.heard}” is back`;
+  if (change.kind === 'dismiss') return 'Saved · Kept as heard · your dictionary notes this place as one where the fix was wrong';
   const replaced = result ? result.replaced : change.places, remembered = result ? result.remembered : change.remember;
-  return `${change.accepted ? 'Accepted' : 'Fixed'} ${replaced === 1 ? '1 place' : `${replaced} places`}${remembered ? ' · saved to your dictionary' : ''}`;
+  return `Saved · ${change.accepted ? 'Accepted' : 'Fixed'} ${replaced === 1 ? '1 place' : `${replaced} places`}${remembered ? ' · saved to your dictionary' : ''}`;
 }
 // Leaving with fixes not yet saved, or recordings not yet sent, asks first. The listener is there only meanwhile (a page
 // with one can't be kept for Back in some browsers).

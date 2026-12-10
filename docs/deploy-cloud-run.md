@@ -3,7 +3,7 @@
 This runs the transcriber on Google Cloud Run in two parts:
 
 - **The website** (`SERVICE`): a small **CPU-only** service that scales to zero when nobody uses it. Anyone with the link (and the password) can open it from any device or network. Opening it, leaving a tab open, sharing the link or a bot visiting it never switches on a GPU.
-- **The GPU job** (`GPU_JOB`): a Cloud Run job with one NVIDIA L4 GPU. The website starts one run of it for each recording, up to three at once; it transcribes, saves the transcript to the bucket and exits. **The GPU is billed only while a recording is being transcribed.**
+- **The GPU job** (`GPU_JOB`): a Cloud Run job with one NVIDIA L4 GPU. The website starts one run of it for each recording, up to three at once; it transcribes, saves the transcript to the bucket, times every word (a few seconds, so ▶ in the word fixer plays at once) and exits. **The GPU is billed only while a recording is being transcribed.**
 
 Each transcription waits a minute or two for the job to start and load the model; Gujlish, translation, captions and summaries run on the website and start at once.
 

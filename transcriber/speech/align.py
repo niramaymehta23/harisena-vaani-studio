@@ -6,12 +6,14 @@ whose characters cover Gujarati and Latin script) scores every 20 ms frame, and 
 place for each character of the known text. Nothing is re-recognized and the text is never changed; only times come
 out. Silence, music and applause inside a chunk fall between words instead of being shared out over them.
 
-The result is saved next to the transcript as `<name>.<model>.words.json`. After a word fix only the chunks whose
-text changed are aligned again.
+The result is saved next to the transcript as `<name>.<model>.words.json`: by the hosted site's GPU job as it finishes a
+talk, else when the captions are timed. After a word fix only the chunks whose text changed are aligned again, and until
+then playing a word there uses the times of the words it had (carry_times).
 """
 
 from __future__ import annotations
 
+import difflib
 import json
 import subprocess
 from pathlib import Path
@@ -97,6 +99,20 @@ def fill_missing(times: list[dict | None], words: list[str], start: float, end: 
     return out
 
 
+def carry_times(old: list[str], times: list[dict], words: list[str], start: float, end: float) -> list[dict]:
+    """Times for `words`, a line that was `old` when it was timed: a word still there keeps its time, words put in the
+    place of others share that stretch, and words put between others get the time between them."""
+    out: list[dict | None] = []
+    for change, i, j, a, b in difflib.SequenceMatcher(None, old, words, autojunk=False).get_opcodes():
+        if change == "equal":
+            out += times[i:j]
+        elif change == "replace":
+            out += fill_missing([None] * (b - a), words[a:b], times[i]["start"], times[j - 1]["end"])
+        elif change == "insert":
+            out += [None] * (b - a)
+    return fill_missing(out, words, start, end)
+
+
 def estimate_times(text: str, start: float, end: float) -> list[dict]:
     """Rough word times for a chunk that could not be aligned: its time shared out by each word's length."""
     words = text.split()
@@ -165,8 +181,8 @@ def read_audio(source: Path, start: float, end: float) -> np.ndarray:
 
 
 class Aligner:
-    """Lines up text with audio using the Gujlish wav2vec2 model. Runs on the CPU, about half a second per chunk,
-    so it never competes with a transcription for the GPU."""
+    """Lines up text with audio using the Gujlish wav2vec2 model. On the CPU it takes about half a second per chunk, so
+    it needs the GPU only where one is there already: in the hosted site's GPU job, after the transcription."""
 
     name = f"ctc:{GUJLISH_REPO}"
 
@@ -199,9 +215,9 @@ def _key(segment: dict) -> list:
     return [round(float(segment["start"]), 3), round(float(segment["end"]), 3), segment.get("text", "")]
 
 
-def run_alignment(transcript_json: Path, audio: Path, aligner=None, progress=None) -> Path:
+def run_alignment(transcript_json: Path, audio: Path, aligner=None, progress=None, samples=None) -> Path:
     """Write `<name>.<model>.words.json`: for every transcript segment, its words' start and end times. Segments
-    aligned before with the same text are reused."""
+    aligned before with the same text are reused. `samples`, when there, is each segment's sound, decoded already."""
     transcript_json = Path(transcript_json)
     segments = json.loads(transcript_json.read_text(encoding="utf-8")).get("segments", [])
     path = stage_paths(transcript_json)["words_json"]
@@ -224,7 +240,8 @@ def run_alignment(transcript_json: Path, audio: Path, aligner=None, progress=Non
             if aligner is None:
                 aligner = Aligner()
             start, end = float(segment["start"]), float(segment["end"])
-            words = aligner.align(read_audio(audio, start, end), start, end, segment["text"])
+            sound = samples[index] if samples else read_audio(audio, start, end)
+            words = aligner.align(sound, start, end, segment["text"])
             out.append({"key": key, "words": words})
         if progress:
             progress({"stage": "aligning", "done": done, "total": len(todo)})
@@ -232,15 +249,18 @@ def run_alignment(transcript_json: Path, audio: Path, aligner=None, progress=Non
     return path
 
 
-def load_word_times(transcript_json: Path, segments: list[dict]) -> list[list[dict] | None]:
+def load_word_times(transcript_json: Path, segments: list[dict], carry=False) -> list[list[dict] | None]:
     """Word times for each of `segments` (transcript segments), or None for a segment without them. Times come from
     the recognizer itself when it gives them (the Gujlish model), else from the saved alignment, used only while the
-    segment's text is unchanged."""
+    segment's text is unchanged or, with `carry`, carried over to its new words (carry_times). With `carry`, a segment
+    the aligner could not time gets an empty list: there is no use in trying again."""
     saved = {}
     try:
         data = json.loads(stage_paths(Path(transcript_json))["words_json"].read_text(encoding="utf-8"))
         if data.get("version") == VERSION:
-            saved = {json.dumps(item["key"], ensure_ascii=False): item.get("words") for item in data["segments"]}
+            for item in data["segments"]:
+                start, end, text = item["key"]
+                saved[start, end] = text, item.get("words")
     except (OSError, ValueError, AttributeError, KeyError, TypeError):
         pass
     out: list[list[dict] | None] = []
@@ -250,6 +270,14 @@ def load_word_times(transcript_json: Path, segments: list[dict]) -> list[list[di
         if isinstance(own, list) and len(own) == len(words) and all("start" in w and "end" in w for w in own):
             out.append([{"start": float(w["start"]), "end": float(w["end"])} for w in own])
             continue
-        found = saved.get(json.dumps(_key(segment), ensure_ascii=False))
-        out.append(found if isinstance(found, list) and len(found) == len(words) else None)
+        start, end, text = _key(segment)
+        timed, times = saved.get((start, end), ("", None))
+        if carry and timed == text and times is None:
+            out.append([])
+            continue
+        if not isinstance(times, list) or len(times) != len(timed.split()) or (timed != text and not carry):
+            times = None
+        elif timed != text:
+            times = carry_times(timed.split(), times, words, start, end)
+        out.append(times)
     return out

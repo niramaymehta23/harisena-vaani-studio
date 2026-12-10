@@ -151,10 +151,10 @@ STEPS = r"""  else if (kind === 'add') {
   else throw new Error(`unknown step ${kind}`);"""
 STORE = r"""
   // Hashes at once: the real one works in another thread, which the page's fake clock does not wait for.
-  const sha256 = { subtle: { digest: async (_, data) => new Uint8Array(require('crypto').createHash('sha256').update(Buffer.from(data)).digest()).buffer } };
-  async function store(name, text) {  // a recording the site has already
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text || name));
-    site.stored.push({ id: `${site.stored.length + 1}`.padStart(32, 'a'), name: `old ${name}`, print: [...new Uint8Array(digest)].map(b => b.toString(16).padStart(2, '0')).join('') });
+  const hash = data => require('crypto').createHash('sha256').update(Buffer.from(data));
+  const sha256 = { subtle: { digest: async (_, data) => new Uint8Array(hash(data).digest()).buffer } };
+  function store(name, text) {  // a recording the site has already
+    site.stored.push({ id: `${site.stored.length + 1}`.padStart(32, 'a'), name: `old ${name}`, print: hash(text || name).digest('hex') });
   }
 """
 

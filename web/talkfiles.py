@@ -8,6 +8,7 @@ from threading import Lock
 from transcriber.english.captions import captions_current
 from transcriber.files.storage import stage_paths
 from transcriber.speech.edits import load_gujlish
+from web import undo
 from web.search import service as search_service
 
 # Characters of finished talks' files kept in memory; parsed, they take about twice that in bytes (Nov 2026 talks).
@@ -143,6 +144,12 @@ def talk_files(job: dict, made) -> dict:
         sizes.append(sum(len(token) for tokens in gujlish for token in tokens))  # read by load_gujlish
     # Output that should be there but did not load or match may be a passing read error: not cached, read next time.
     files["cacheable"] = "gujlish" not in made or gujlish is not None
+    files["undo"] = []
+    try:
+        files["undo"] = undo.for_page(undo.made(undo.read_history(transcript_json), segments))
+        sizes.append(len(json.dumps(files["undo"])))
+    except OSError:  # the talk still opens, without undo for now
+        files["cacheable"] = False
     if "translation" in made:
         files["translation_text"] = text(paths["translation_txt"])
         english = optional(paths["translation_json"])
@@ -171,7 +178,7 @@ def talk_files(job: dict, made) -> dict:
 def transcript_view(files: dict, state: dict) -> dict:
     """Segments for the word editor, the Gujlish words lined up with them, the English and summary texts, and whether
     those were made before the latest word fixes: `files` (talk_files) as far as the stages' states in `state` allow."""
-    view = {key: files[key] for key in ("segments", "gujlish_tokens", "rev")}
+    view = {key: files[key] for key in ("segments", "gujlish_tokens", "rev", "undo")}
     if files["gujlish_tokens"] is not None:
         view["gujlish_text"] = files["gujlish_text"]
     if state["translation"]["status"] == "complete":

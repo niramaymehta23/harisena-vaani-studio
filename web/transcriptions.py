@@ -156,6 +156,8 @@ class Transcriptions(Part):
             command = [sys.executable, str(ROOT / "scripts" / "transcribe.py"), job["source"], job["model"]]
             command += ["--mode", job.get("mode") or "mixed", "--output-dir", str(run_dir)]
             command += ["--dictionary", str(dictionary_path()), "--progress-json"]
+            if self.gpu_jobs:  # a few seconds more while the GPU is there, and playing a word never waits for it
+                command.append("--word-times")
         on_event = partial(self.followed, job, run_dir)
         on_start = partial(self.site.steps.started_worker, job_id, "transcribe")
         ending, wait = None, END_WAIT_SECONDS
@@ -267,6 +269,8 @@ class Transcriptions(Part):
                 on_finish=on_finish,
                 stopped=lambda: self.site.steps.stop_asked(job["id"], "transcribe"),
             )
+            if code and job.get("txt"):
+                code = 0  # it ended while timing the words, the transcript saved by then
         except GpuLimit as error:
             code, logs = 1, [f"Error: {error}"]
         except (OSError, ValueError, RuntimeError) as error:

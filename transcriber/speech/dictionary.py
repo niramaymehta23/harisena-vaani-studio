@@ -45,7 +45,12 @@ def load(path: Path | None = None) -> dict:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         raw = {}
-    return {"corrections": list(raw.get("corrections", [])), "gujlish": dict(raw.get("gujlish", {}))}
+    data = {"corrections": list(raw.get("corrections", [])), "gujlish": dict(raw.get("gujlish", {}))}
+    if raw.get("spelled"):
+        # Which fix taught each spelling, the latest (which counts) last, so undoing one leaves what the others taught. A
+        # correction keeps the same of itself under "taught". See _note.
+        data["spelled"] = {word: list(spellings) for word, spellings in raw["spelled"].items()}
+    return data
 
 
 def save(data: dict, path: Path | None = None) -> None:
@@ -163,6 +168,14 @@ def _keep_recent(items: list[dict], item: dict, dropped: list[str] | None = None
     return items[-MAX_EXAMPLES:]
 
 
+def _note(notes: dict, key: str, fix: str | None, taught, before) -> None:
+    """Add what a fix taught to the notes under `key`, oldest first, so that unlearn can take it back: [the fix's id,
+    what it taught]. What was there `before` the first one is noted too, as taught by no fix (None). A fix without an
+    id is noted only beside others, as it can't be taken back."""
+    if fix or key in notes:
+        notes.setdefault(key, [[None, before]] if before else []).append([fix, taught])
+
+
 def remember(
     data: dict,
     heard: str,
@@ -172,40 +185,102 @@ def remember(
     example: dict,
     always: bool = False,
     dropped: list[str] | None = None,
+    fix: str | None = None,
 ) -> dict:
     """Add or update a correction, and store the Gujlish spelling of each corrected word. A new correction asks
     before replacing unless `always`; `always` on an existing one switches it to always (it is never switched back
     here: that is done in the dictionary list). Returns the correction (an empty dict when only the Gujlish spelling
-    changed). `dropped`: see _keep_recent."""
+    changed). `dropped`: see _keep_recent. `fix`: the id of the fix this comes from, for unlearn."""
     correct_words, latin_words = correct.split(), correct_gujlish.split()
     if len(correct_words) == len(latin_words):
+        spelled = data.get("spelled", {})
         for word, latin in zip(correct_words, latin_words):
             gujarati, spelling = _key(word), latin.strip(EDGE_PUNCTUATION)
             if gujarati and spelling and gujarati != spelling.casefold():
+                _note(spelled, gujarati, fix, spelling, data["gujlish"].get(gujarati))
                 data["gujlish"][gujarati] = spelling
+        if spelled:
+            data["spelled"] = spelled
     key = phrase_key(heard)
     if not key or phrase_key(correct) == key:
         return {}
     rule = next((rule for rule in data["corrections"] if phrase_key(rule["heard"]) == key), None)
+    before = None
     if rule is None:
         rule = {"id": uuid4().hex[:12], "heard": heard, "heard_gujlish": heard_gujlish, "mode": "ask", "examples": []}
         rule["added"] = datetime.now().isoformat(timespec="seconds")
         data["corrections"].append(rule)
-    rule.update(correct=correct, correct_gujlish=correct_gujlish)
-    if always:
-        rule["mode"] = "always"
+    else:
+        before = {"correct": rule["correct"], "correct_gujlish": rule.get("correct_gujlish", ""), "mode": mode(rule)}
+    taught = {"correct": correct, "correct_gujlish": correct_gujlish, **({"mode": "always"} if always else {})}
+    _note(rule, "taught", fix, taught, before)
+    rule.update(taught)
+    if fix:
+        example["fix"] = fix
     rule["examples"] = _keep_recent(rule.get("examples", []), example, dropped)
     return rule
 
 
-def reject(data: dict, correction: str, example: dict, dropped: list[str] | None = None) -> dict:
+def reject(
+    data: dict, correction: str, example: dict, dropped: list[str] | None = None, fix: str | None = None
+) -> dict:
     """Record that a suggestion was wrong in this place: the speaker said the words as heard. Returns the correction,
-    or an empty dict when it no longer exists. `dropped`: see _keep_recent."""
+    or an empty dict when it no longer exists. `dropped` and `fix` (here the dismissal's id): see remember."""
     rule = next((rule for rule in data["corrections"] if rule.get("id") == correction), None)
     if rule is None:
         return {}
+    if fix:
+        example["fix"] = fix
     rule["rejected"] = _keep_recent(rule.get("rejected", []), example, dropped)
     return rule
+
+
+def forget_spellings(data: dict, word: str) -> None:
+    """Drop the notes of who taught the word's spelling (see load), and with the last word's the notes themselves."""
+    spelled = data.get("spelled", {})
+    spelled.pop(word, None)
+    if not spelled:
+        data.pop("spelled", None)
+
+
+def unlearn(data: dict, fix: str, dropped: list[str]) -> None:
+    """Take back what one fix or dismissal taught, leaving what the others did and what you set in the dictionary list.
+    Done twice, or for a fix whose lesson was never saved, it changes nothing. Adds the audio clips of the examples
+    that go to `dropped`, for the caller to delete once the dictionary is saved."""
+    for word, notes in list(data.get("spelled", {}).items()):
+        left = [note for note in notes if note[0] != fix]
+        if len(left) == len(notes):
+            continue
+        data["spelled"][word] = left
+        if left:
+            data["gujlish"][word] = left[-1][1]
+        else:
+            del data["gujlish"][word]
+        if not any(by for by, _ in left):
+            forget_spellings(data, word)
+    for rule in list(data["corrections"]):
+        for field in ("examples", "rejected"):
+            gone = [item for item in rule.get(field, []) if item.get("fix") == fix]
+            if gone:
+                rule[field] = [item for item in rule[field] if item.get("fix") != fix]
+                dropped += [item["clip"] for item in gone if item.get("clip")]
+        if rule.get("rejected") == []:
+            del rule["rejected"]
+        notes = rule.get("taught", [])
+        left = [note for note in notes if note[0] != fix]
+        if len(left) == len(notes):
+            continue
+        if not any("correct" in taught for _, taught in left):  # no one else taught it
+            data["corrections"].remove(rule)
+            kept = [*rule.get("examples", []), *rule.get("rejected", [])]
+            dropped += [item["clip"] for item in kept if item.get("clip")]
+            continue
+        rule["mode"] = "ask"
+        for _, taught in left:
+            rule.update(taught)
+        rule["taught"] = left
+        if not any(by for by, _ in left):
+            del rule["taught"]
 
 
 def set_mode(data: dict, correction: str, new_mode: str) -> bool:
@@ -214,6 +289,8 @@ def set_mode(data: dict, correction: str, new_mode: str) -> bool:
     if rule is None or new_mode not in MODES:
         return False
     rule["mode"] = new_mode
+    if "taught" in rule:  # noted as yours, so it holds when a fix before it is undone
+        rule["taught"].append([None, {"mode": new_mode}])
     return True
 
 
@@ -227,6 +304,7 @@ def forget(data: dict, correction: str | None = None, gujlish: str | None = None
         for clip in clips_dir().glob(f"{correction}-*"):
             clip.unlink(missing_ok=True)
         return True
+    forget_spellings(data, gujlish or "")
     return data["gujlish"].pop(gujlish or "", None) is not None
 
 

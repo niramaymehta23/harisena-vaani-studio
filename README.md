@@ -177,6 +177,8 @@ Speech recognition mishears some words, often the same ones every time: names, p
 
 A word that was misheard once can be the right word somewhere else, so a saved fix **asks** by default. In new transcripts the words it would change are highlighted; double-click one to **Accept** the fix there or choose **Not here, keep as heard**. Press **▶** beside the heard words to hear just that moment of the recording (it works for any words you pick). Both answers are remembered as evidence. For a fix that can never be wrong (a garbled name, say), tick *Fix without asking* or switch it to **Always** in the Dictionary list: those words are replaced straight away and underlined with dots; hover to see what was heard. Fixes made after translating mark the English and summary as out of date; **Update English & summary** in the bottom bar re-translates only the lines you changed.
 
+**Undo** (or Cmd/Ctrl + Z) takes back your latest fix in the talk, then the one before it, however long ago you made them: the words, their marks and the Gujlish go back as they were. What the fix taught the dictionary goes too, unless another fix taught it the same. A talk keeps its fixes for undoing in a small file beside its transcript (`.<recording>.<model>.fixes.json`).
+
 The **Dictionary** page (top right) shows what you've taught it: **Asks** / **Always** switches a fix between the two, and **×** forgets it. It is stored in `data/dictionary.json` (on a hosted site, in its storage bucket), never uploaded to GitHub. Each fix keeps the words as heard and corrected in Gujarati and Gujlish and, for the latest five times you made or accepted it and the latest five times you rejected it, the sentence, its time and a short audio clip of that stretch in `data/dictionary-clips/`. The app doesn't judge fixes from the clips: in a test on 21 real fixes, the sound alone picked the right word only twice, because most fixes come from knowing the talk, not from how it sounds. That's why you decide, by ear, with ▶. Fixes saved before this version ask until you switch them to Always.
 
 ## Search every talk
@@ -213,6 +215,7 @@ The transcript is saved as `data/transcripts/talk/flex-mixed/<date-time>/talk.fl
 | `--denoise` | Applies a light noise filter before transcribing. |
 | `--vocab FILE` | Fixes spellings you list, for example names. See `examples/custom_words.json`. |
 | `--dictionary data/dictionary.json` | Applies the fixes you saved in the web app. |
+| `--word-times` | Also times every word (`talk.flex.words.json`), which ▶ and the English captions use. Without it, words are timed when they are needed. |
 | `--gujlish` | Also writes the Gujlish version (`talk.flex.gujlish.txt`, `.srt`, `.json`). |
 | `--plot` | Saves a confidence chart (Gujlish only). |
 | `--translate`, `--summarize` | Also translate and summarize afterwards (next section). |

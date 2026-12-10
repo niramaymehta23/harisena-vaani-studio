@@ -31,7 +31,7 @@ USAGE_EVERY_SECONDS = 30.0
 FINAL_WRITE_WAITS = (0, 2, 5, 10)  # the website waits for the last write (the result): tried again after these seconds
 TRANSCRIBE = Path(__file__).resolve().with_name("transcribe.py")
 # The flags the website gives a transcription (web/transcriptions.py, process), and whether each takes a value.
-FLAGS = {"--mode": True, "--output-dir": True, "--dictionary": True, "--progress-json": False}
+FLAGS = {"--mode": True, "--output-dir": True, "--dictionary": True, "--word-times": False, "--progress-json": False}
 MODES = {"mixed", "native"}
 WAKE_TASK = re.compile(r"projects/[\w.:-]+/locations/[\w-]+/queues/[\w-]+/tasks/[\w-]+", re.ASCII)
 
