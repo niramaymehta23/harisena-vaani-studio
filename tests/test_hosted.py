@@ -1,5 +1,6 @@
 """Hosted mode: password, limits, chunked uploads and retention. Sharing and signing out: tests/test_web_talks.py."""
 
+import io
 import subprocess
 import tempfile
 import unittest
@@ -38,7 +39,7 @@ class HostedBase(unittest.TestCase):
             patcher = patch(f"transcriber.files.storage.{name}", value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        uploads = patch("web.server.tempfile.gettempdir", return_value=str(self.root / "tmp"))
+        uploads = patch("tempfile.gettempdir", return_value=str(self.root / "tmp"))
         uploads.start()
         self.addCleanup(uploads.stop)
 
@@ -87,7 +88,7 @@ class TestPassword(HostedBase):
         self.assertEqual(client.get("/").status_code, 302)
         self.assertEqual(client.get("/api/history").status_code, 401)
         self.assertEqual(client.get("/health").status_code, 200)
-        with patch("web.server.time.sleep") as slowed:
+        with patch("time.sleep") as slowed:
             self.assertEqual(client.post("/login", data={"password": "wrong"}).status_code, 401)
         slowed.assert_not_called()  # guesses are limited by count on the whole site, not by holding a server thread
         self.assertEqual(client.post("/login", data={"password": "open sesame"}).status_code, 302)
@@ -110,6 +111,14 @@ class TestUploads(HostedBase):
         self.assertEqual(saved.read_bytes(), self.source.read_bytes())
         self.assertFalse(Path(job["run_dir"], ".owner").exists())  # talks belong to no one browser
         self.assertEqual(list((self.root / "tmp" / "vaani-uploads").glob("*")), [])
+
+    def test_a_whole_file_too_large_says_the_limit(self):
+        client = self.app(max_upload_mb=1).test_client()
+        (self.root / "tmp").mkdir()  # where the test client keeps a request this large
+        form = {"audio": (io.BytesIO(b"x" * 3 * 1024**2), "talk.wav"), "model": "flex"}
+        response = client.post("/api/jobs", data=form)
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(response.json["error"], "This file exceeds the 1 MB upload limit.")
 
     def test_out_of_order_and_oversized_pieces(self):
         client = self.app(max_upload_mb=1).test_client()

@@ -32,7 +32,7 @@ class TestEdits(unittest.TestCase):
             patcher = patch(f"transcriber.files.storage.{name}", value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        no_engine = patch("web.server.xlit_installed", return_value=False)  # suggestions from known words only
+        no_engine = patch("web.fixes.xlit_installed", return_value=False)  # suggestions from known words only
         no_engine.start()
         self.addCleanup(no_engine.stop)
         env = patch.dict("os.environ", {}, clear=False)
@@ -217,7 +217,7 @@ class TestEdits(unittest.TestCase):
         with patch.dict("os.environ", {"GEMINI_API_KEY": "g"}):
             self.client.post(f"/api/jobs/{self.job_id}/english", json={})
         function, args = self.executor.tasks.pop()
-        with patch("web.server.subprocess.Popen") as popen:
+        with patch("subprocess.Popen") as popen:
             popen.return_value.__enter__.return_value.stdout = iter(["Error: quota\n"])
             popen.return_value.__enter__.return_value.wait.return_value = 1
             function(*args)
@@ -241,14 +241,14 @@ class TestEdits(unittest.TestCase):
         recording.parent.mkdir()
         recording.write_bytes(b"audio")
         times = [{"start": 0.5, "end": 1.0}, {"start": 1.4, "end": 2.2}, {"start": 2.5, "end": 3.6}]
-        aligner = patch("web.server.align.Aligner")
+        aligner = patch("transcriber.speech.align.Aligner")
         model = aligner.start()
         self.addCleanup(aligner.stop)
         model.return_value.align.return_value = times
-        cut = patch("web.server.clip_audio", return_value=b"RIFF")
+        cut = patch("web.listening.clip_audio", return_value=b"RIFF")
         clip_audio = cut.start()
         self.addCleanup(cut.stop)
-        with patch("web.server.align.read_audio", return_value=b""):
+        with patch("transcriber.speech.align.read_audio", return_value=b""):
             response = self.word_audio()
             again = self.word_audio(start=0, end=3)
         self.assertEqual((response.status_code, response.mimetype), (200, "audio/wav"))
@@ -264,8 +264,8 @@ class TestEdits(unittest.TestCase):
         recording.parent.mkdir()
         recording.write_bytes(b"audio")
         with (
-            patch("web.server.align.Aligner", side_effect=OSError("offline")),
-            patch("web.server.clip_audio", return_value=b"RIFF") as clip_audio,
+            patch("transcriber.speech.align.Aligner", side_effect=OSError("offline")),
+            patch("web.listening.clip_audio", return_value=b"RIFF") as clip_audio,
         ):
             response = self.word_audio(start=0, end=1)
         self.assertEqual(response.headers["X-Word-Timing"], "estimated")

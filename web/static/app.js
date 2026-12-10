@@ -23,8 +23,8 @@ let sel = null, touched = { gu: false, latin: false }, suggestTimer = null, sugg
 // changesEpoch moves whenever a save is sent or answered, so a poll answer older than a save is not shown.
 const outbox = new Map();
 let serverTalk = null, changesEpoch = 0, pollAfterSave = false;
-const CHANGES_LIMIT = 50, EDIT_LIMIT = 1000, RULE_LIMIT = 200;  // web.server
-const HELD_BACK = "An earlier fix in this line wasn't saved.";  // web.server.HELD_BACK
+const CHANGES_LIMIT = 50, EDIT_LIMIT = 1000, RULE_LIMIT = 200;  // web/fixes.py
+const HELD_BACK = "An earlier fix in this line wasn't saved.";  // web/fixes.py
 const LINE_CHANGED = 'This line just changed. Pick the words again.';
 // moment: a line of a talk opened from search or a link ({ id, t, summary, seg }), highlighted with a ▶. routing: a
 // link in the address bar (#search, #talk=…&t=…) is being followed, so the address stays. back: the page Search
@@ -32,7 +32,7 @@ const LINE_CHANGED = 'This line just changed. Pick the words again.';
 let moment = null, routing = false, back = null, searchScroll = 0;
 const STAGE_KEYS = ['gujlish', 'translation', 'captions', 'summary'];
 const ACTIVE = ['queued', 'loading', 'transcribing'];
-const STOPPED = 'Stopped. Start it again to continue where it left off.';  // web.server.STOPPED
+const STOPPED = 'Stopped. Start it again to continue where it left off.';  // web/steps.py
 const HOSTED = document.body.dataset.hosted === '1';
 const CHUNK_BYTES = Number(document.body.dataset.chunkBytes) || 8 * 1024 * 1024;
 const MAX_UPLOAD_MB = Number(document.body.dataset.maxUploadMb) || 4096;
@@ -1502,7 +1502,7 @@ function saveEdit() {
   });
 }
 
-// ---- Instant fixes: the page makes each change as the server will (web.server.make_fix and make_dismissal), shows
+// ---- Instant fixes: the page makes each change as the server will (web/fixes.py, make_fix and make_dismissal), shows
 // it, and saves it in the background. A change the server refuses goes back, with its reason.
 function makeChange(change) {
   const { seg, start } = sel;
@@ -1700,7 +1700,7 @@ async function sendChanges(box) {
   } else for (const change of batch) refused.push([change, data.error || 'Could not save this fix.']);
   box.waiting.splice(0, batch.length);
   // Later changes picked in a refused change's lines were made on top of it: they go back with it, and so do the ones
-  // after those, picked in their lines (web.server.apply_change holds them back so within a batch).
+  // after those, picked in their lines (web/fixes.py, apply_change, holds them back so within a batch).
   const held = new Set(refused.flatMap(([change]) => change.lines || [change.segment])), kept = [];
   for (const change of box.waiting) {
     if (!held.has(change.segment)) { kept.push(change); continue; }

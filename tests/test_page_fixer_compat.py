@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APP_JS = ROOT / "web" / "static" / "app.js"
 TALK_ID = "talk-1"
 TYPE_A_WORD = "Type the correct word."
-KEEP_TO_1000 = "Keep a fix to 1000 characters."  # web.server.parse_fix
+KEEP_TO_1000 = "Keep a fix to 1000 characters."  # web.fixes.parse_fix
 REMEMBERED_UP_TO_200 = "Fixes of up to 200 characters are remembered. Untick Remember to fix a longer passage."
 FIX_FIELDS = ("segment", "start", "end", "heard", "correct", "correct_gujlish", "everywhere", "remember", "always")
 DISMISS_FIELDS = ("segment", "start", "end", "rule")
@@ -838,7 +838,7 @@ function makePage(errors, requests) {
     });
     return found;
   }
-  function checkFix(body) {  // web.server.parse_fix
+  function checkFix(body) {  // web.fixes.parse_fix
     if (!body || typeof body !== 'object' || [body.segment, body.start, body.end].some(v => !Number.isInteger(Number(v))) || body.heard == null || body.correct == null) {
       return 'Choose the words to replace.';
     }
@@ -913,7 +913,7 @@ function makePage(errors, requests) {
       const result = makeDismissal(body, new Set());
       return result.ok ? [200, { dismissed: true }] : [result.status, { error: result.error }];
     }
-    if (method === 'POST' && path === `${talkPath}/changes`) {  // as web.server.save_changes answers
+    if (method === 'POST' && path === `${talkPath}/changes`) {  // as web.fixes.Fixes.save_changes answers
       const items = body && body.changes;
       if (!Array.isArray(items) || items.length < 1 || items.length > 50) return [400, { error: 'Send between 1 and 50 changes.' }];
       const changed = new Set();

@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_hosted import HostedBase
-from web.server import spoken_length
+from web.names import spoken_length
 
 APP_JS = Path(__file__).resolve().parents[1] / "web" / "static" / "app.js"
 REASON = "This recording is 2 h 21 min long, and recordings up to 90 minutes are accepted here."

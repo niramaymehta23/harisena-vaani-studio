@@ -10,10 +10,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.helpers import DeferredExecutor, stop_search_at_end
+from transcriber.files.storage import RUN_FILE
 from web import usage
 from web.cloudjobs import RemoteRun, events_file, run_remote
-from web.server import RUN_FILE, create_app, gpu_timeout
+from web.server import create_app
 from web.settings import Settings
+from web.transcriptions import gpu_timeout
 
 EXECUTION = "projects/p/locations/r/jobs/gpu/executions/gpu-abc"
 
@@ -238,8 +240,8 @@ class ServerGpuJobTest(unittest.TestCase):
         calls = []
         function, args = self.executor.tasks.pop(0)
         with (
-            patch("web.server.run_remote", side_effect=self.fake_remote(calls)),
-            patch("web.server.subprocess.Popen") as popen,
+            patch("web.transcriptions.run_remote", side_effect=self.fake_remote(calls)),
+            patch("subprocess.Popen") as popen,
         ):
             function(*args)
         popen.assert_not_called()
@@ -264,7 +266,7 @@ class ServerGpuJobTest(unittest.TestCase):
         self.assertNotIn("resumes", self.saved_meta())
         calls = []
         function, args = self.executor.tasks.pop(0)
-        with patch("web.server.run_remote", side_effect=self.fake_remote(calls)):
+        with patch("web.transcriptions.run_remote", side_effect=self.fake_remote(calls)):
             function(*args)
         self.assertEqual(calls[0]["saved"], EXECUTION)
 
@@ -349,7 +351,10 @@ class ServerGpuJobTest(unittest.TestCase):
             seen["paused_when_stopped"] = self.saved_meta().get("paused")
             release.set()
 
-        with patch("web.server.run_remote", side_effect=remote), patch("web.server.stop_worker", side_effect=stopped):
+        with (
+            patch("web.transcriptions.run_remote", side_effect=remote),
+            patch("web.transcriptions.stop_worker", side_effect=stopped),
+        ):
             thread = threading.Thread(target=function, args=args)
             thread.start()
             self.assertTrue(running.wait(5))

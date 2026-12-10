@@ -16,9 +16,9 @@ from unittest.mock import patch
 
 from flask import Request
 
-import web.server as server
 from tests.test_hosted import HostedBase
 from tests.test_web_catalogue import CatalogueBase
+from web import access, names, uploads
 
 ROOT = Path(__file__).resolve().parents[1]
 REBOUND = "http://rebind.example:8765"  # a name an attacker points at 127.0.0.1 once their page has loaded
@@ -57,7 +57,7 @@ class TestLongNames(HostedBase):
         started = self.start_job(client, name="કિ" * 80 + ".wav")  # 160 letters, 484 bytes
         self.assertEqual(started.status_code, 202, started.json)
         name = client.get(f"/api/jobs/{started.json['id']}").json["name"]
-        self.assertLessEqual(len(name.encode()), server.FILENAME_BYTES)
+        self.assertLessEqual(len(name.encode()), names.FILENAME_BYTES)
         self.assertTrue(name.endswith("કિ.wav"), name)  # its extension kept, and no letter cut from its mark
         longest = f".{Path(name).stem}-99.gujlish.en.captions.partial.jsonl"
         self.assertLessEqual(len(longest.encode()), 255)
@@ -65,7 +65,7 @@ class TestLongNames(HostedBase):
     def test_names_that_fit_are_kept(self):
         for name in ("Satsang 4 April.mp3", "x" * 176 + ".wav", "આજે વાત.m4a"):
             with self.subTest(name):
-                self.assertEqual(server.clean_filename(name), name)
+                self.assertEqual(names.clean_filename(name), name)
 
 
 class TestOtherSites(HostedBase):
@@ -96,14 +96,14 @@ class TestSignIn(HostedBase):
         limit = app.extensions["asr_sign_in"]
         now = [1000.0]
         limit.clock = lambda: now[0]
-        with patch("web.server.time.sleep"):
-            for attempt in range(server.SIGN_IN_FAILURES):
+        with patch("time.sleep"):
+            for attempt in range(access.SIGN_IN_FAILURES):
                 guess = app.test_client().post("/login", data={"password": f"guess {attempt}"})  # any browser
                 self.assertEqual(guess.status_code, 401)
             refused = app.test_client().post("/login", data={"password": self.PASSWORD})
             self.assertEqual(refused.status_code, 429)  # not even checked: no more guesses for now
             self.assertIn("Try again", refused.get_data(as_text=True))
-            now[0] += server.SIGN_IN_SECONDS
+            now[0] += access.SIGN_IN_SECONDS
             self.assertEqual(app.test_client().post("/login", data={"password": self.PASSWORD}).status_code, 302)
 
     def test_signing_out_clears_what_the_page_kept(self):
@@ -160,7 +160,7 @@ class TestUploadFolder(HostedBase):
         self.assertEqual(list(elsewhere.iterdir()), [])
         self.folder().unlink()
         self.folder().mkdir(mode=0o700)
-        with patch("web.server.os.getuid", return_value=os.getuid() + 1):  # the folder is another user's
+        with patch("os.getuid", return_value=os.getuid() + 1):  # the folder is another user's
             client = self.app().test_client()
             self.upload(client, b"abc")
         self.assertEqual(list(self.folder().iterdir()), [])
@@ -189,7 +189,7 @@ class TestUploadLimits(HostedBase):
 
     def test_a_browser_keeps_a_few_uploads_open_and_its_oldest_makes_way(self):
         client = self.app().test_client()
-        ids = [client.post("/api/uploads").json["id"] for _ in range(server.OPEN_UPLOADS_PER_BROWSER)]
+        ids = [client.post("/api/uploads").json["id"] for _ in range(uploads.OPEN_UPLOADS_PER_BROWSER)]
         oldest = next((self.root / "tmp" / "vaani-uploads").glob(f"*-{ids[0]}.part"))
         os.utime(oldest, (time.time() - 60,) * 2)  # e.g. an upload cancelled a minute ago
         self.assertEqual(client.post("/api/uploads").status_code, 201)
@@ -199,7 +199,7 @@ class TestUploadLimits(HostedBase):
 
     def test_only_so_many_uploads_wait_on_the_site(self):
         app = self.app()
-        for _ in range(server.OPEN_UPLOADS):
+        for _ in range(uploads.OPEN_UPLOADS):
             self.assertEqual(app.test_client().post("/api/uploads").status_code, 201)
         refused = app.test_client().post("/api/uploads")  # each a new browser, or one that dropped its cookie
         self.assertEqual(refused.status_code, 429)
@@ -262,7 +262,7 @@ class TestErrorsShown(CatalogueBase):
             self.assertEqual(self.client.post(f"/api/jobs/{job_id}/translate").status_code, 202)
         function, args = self.executor.tasks.pop(0)
         log = io.StringIO()
-        with patch("web.server.run_worker", return_value=(1, [f"Error: {self.DETAIL}"])), redirect_stdout(log):
+        with patch("web.steps.run_worker", return_value=(1, [f"Error: {self.DETAIL}"])), redirect_stdout(log):
             function(*args)
         return self.open(job_id)["translation"]["message"], log.getvalue()
 

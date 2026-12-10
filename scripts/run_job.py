@@ -27,7 +27,7 @@ WRITE_EVERY_SECONDS = 2.0
 USAGE_EVERY_SECONDS = 30.0
 FINAL_WRITE_WAITS = (0, 2, 5, 10)  # the website waits for the last write (the result): tried again after these seconds
 TRANSCRIBE = Path(__file__).resolve().with_name("transcribe.py")
-# The flags the website gives a transcription (web/server.py, process), and whether each takes a value.
+# The flags the website gives a transcription (web/transcriptions.py, process), and whether each takes a value.
 FLAGS = {"--mode": True, "--output-dir": True, "--dictionary": True, "--progress-json": False}
 MODES = {"mixed", "native"}
 

@@ -13,11 +13,14 @@ from unittest.mock import patch
 
 from flask import Request
 
-import web.server as server
 from tests.test_hosted import HostedBase
 from tests.test_web_catalogue import ALL_STAGES, STRANGER, CatalogueBase
 from transcriber.english.summarize import UNTITLED
-from web.server import CATALOGUE_VERSION, RUN_FILE, TITLE_LIMIT
+from transcriber.files.storage import RUN_FILE
+from web import catalogue, fixes, talks, uploads
+from web.catalogue import CATALOGUE_VERSION
+from web.names import TITLE_LIMIT
+from web.runfiles import DELETED_FILE
 
 PASSWORD = "open sesame"
 NOTHING = {"listing": 0, "read": 0, "write": 0}
@@ -104,14 +107,14 @@ class TestOneAccount(HostedBase):
         phone, laptop = self.signed_in(app), self.signed_in(app)
         audio = self.source.read_bytes()
         sent = {"phone": self.upload(phone, audio), "laptop": self.upload(laptop, audio)}
-        probe, probing, go_on = held_once(server.probe_audio, self.source.name)
+        probe, probing, go_on = held_once(uploads.probe_audio, self.source.name)
         started = {}
 
         def start(device, client):
             form = {"upload_id": sent[device], "name": self.source.name, "model": "flex"}
             started[device] = client.post("/api/jobs", data=form)
 
-        with patch("web.server.probe_audio", side_effect=probe):
+        with patch("web.uploads.probe_audio", side_effect=probe):
             phone_start = Thread(target=start, args=("phone", phone))
             phone_start.start()
             self.assertTrue(probing.wait(5))  # the phone's start is let through and checking its audio
@@ -276,7 +279,7 @@ class TestNames(CatalogueBase):
             self.write_summary(run_dir, "Seva in daily life")  # written before the YouTube details
             return 1, ["Error: the YouTube details could not be written."]
 
-        with patch("web.server.run_worker", side_effect=worker):
+        with patch("web.steps.run_worker", side_effect=worker):
             function(*args)
         self.assertEqual(self.open(job_id)["summary"]["status"], "error")
         self.assertEqual(self.naming(), ("Seva in daily life", "summary"))
@@ -342,13 +345,13 @@ class TestNames(CatalogueBase):
         run_dir = self.add_talk(1)
         self.start()
         job_id = self.history()[0]["id"]
-        write, writing, go_on = held_once(server.write_json, RUN_FILE)
+        write, writing, go_on = held_once(catalogue.write_json, RUN_FILE)
         answers = {}
 
         def ask(action, client, **body):
             answers[action] = client.post(f"/api/jobs/{job_id}/{action}", **body)
 
-        with patch("web.server.write_json", side_effect=write):
+        with patch("web.catalogue.write_json", side_effect=write):
             rename = Thread(target=ask, args=("rename", self.client), kwargs={"json": {"title": "Satsang"}})
             rename.start()
             self.assertTrue(writing.wait(5))
@@ -376,14 +379,14 @@ class TestNames(CatalogueBase):
         run_dir = self.add_talk(1)
         self.start()
         job_id = self.history()[0]["id"]
-        save, saving, go_on = held_once(server.save_transcript, self.transcript(run_dir).name)
+        save, saving, go_on = held_once(fixes.save_transcript, self.transcript(run_dir).name)
         answers = {}
 
         def ask(action, client, **body):
             answers[action] = client.post(f"/api/jobs/{job_id}/{action}", **body)
 
         fix = {"segment": 0, "start": 1, "end": 2, "heard": "વાત", "correct": "કથા", "remember": False}
-        with patch("web.server.save_transcript", side_effect=save):
+        with patch("web.fixes.save_transcript", side_effect=save):
             edit = Thread(target=ask, args=("edit", self.client), kwargs={"json": fix})
             edit.start()
             self.assertTrue(saving.wait(5))
@@ -466,10 +469,10 @@ class TestRetentionAndRestarts(CatalogueBase):
         run_dir = self.old_talk()
         self.start(retention_hours=24)
         (job_id,) = self.jobs()
-        save, saving, go_on = held_once(server.save_transcript, self.transcript(run_dir).name)
+        save, saving, go_on = held_once(fixes.save_transcript, self.transcript(run_dir).name)
         answers = {}
         fix = {"segment": 0, "start": 1, "end": 2, "heard": "વાત", "correct": "કથા", "remember": False}
-        with patch("web.server.save_transcript", side_effect=save):
+        with patch("web.fixes.save_transcript", side_effect=save):
             edit = Thread(target=lambda: answers.update(edit=self.client.post(f"/api/jobs/{job_id}/edit", json=fix)))
             edit.start()
             self.assertTrue(saving.wait(5))
@@ -498,14 +501,14 @@ class TestRetentionAndRestarts(CatalogueBase):
         run_dir = self.add_talk(1)
         self.start()
         job_id = self.history()[0]["id"]
-        real = server.Thread
+        real = talks.Thread
 
         def no_removal(*args, target=None, **kwargs):
             if getattr(target, "__name__", "") == "remove_run":
                 return real(target=lambda: None)  # the server stops before it removes the folder
             return real(*args, target=target, **kwargs)
 
-        with patch("web.server.Thread", no_removal):
+        with patch("web.talks.Thread", no_removal):
             self.assertEqual(self.client.post(f"/api/jobs/{job_id}/delete").status_code, 200)
         self.assertTrue((run_dir / RUN_FILE).exists())
         self.restart()
@@ -526,7 +529,7 @@ class TestRetentionAndRestarts(CatalogueBase):
                     run_dir = self.add_talk(1)
                     if left == "the transcript":
                         (run_dir / RUN_FILE).unlink()
-                    (run_dir / server.DELETED_FILE).touch()
+                    (run_dir / DELETED_FILE).touch()
                     self.restart()
                     self.assertEqual(self.history(), [])
                     self.assertFalse(run_dir.exists())  # the removal is finished
