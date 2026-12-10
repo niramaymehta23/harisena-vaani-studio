@@ -222,8 +222,7 @@ class TestReplies(unittest.TestCase):
             [c["text"] for c in merged],
             [
                 "Grandma's. And she knew that not all seeds become tall trees.",
-                "We got there—",  # ends at a dash: a natural break, kept
-                "I'm sure of it,",
+                "We got there—I'm sure of it,",  # a dash leaves the sentence hanging; a comma is a place to end
                 "and all of the people who came by today from the streets nearby",  # too long to join
                 "far and wide, to see the old clock in the square strike twelve at last.",
             ],

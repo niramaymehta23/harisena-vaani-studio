@@ -32,12 +32,21 @@ from pathlib import Path
 
 from transcriber.english.llm import LLMError, parse_json_object
 from transcriber.files.storage import stage_paths
-from transcriber.files.subtitles import MAX_CUE_CHARS, PHRASE_END, QUOTES, SENTENCE_END, cue_groups, cues_srt, to_srt
+from transcriber.files.subtitles import (
+    HANGING,
+    MAX_CUE_CHARS,
+    PHRASE_END,
+    QUOTES,
+    SENTENCE_END,
+    cue_groups,
+    cues_srt,
+    to_srt,
+)
 from transcriber.files.textutil import escape_tags, sha, write_json
 from transcriber.speech.align import load_word_times, run_alignment
 from transcriber.speech.postprocess import drop_cut_stop
 
-PROMPT_VERSION = "captions-v2"
+PROMPT_VERSION = "captions-v3"  # v3: no caption left hanging on a dash, colon or semicolon
 WINDOW_WORDS = 150  # English words per request (about two minutes of speech), then on to the end of the sentence
 MAX_WINDOW_WORDS = 240
 CONTEXT_WORDS = 40  # English shown before the window, for understanding only
@@ -47,6 +56,7 @@ REPLY_TOKENS = 4096
 LINGER_SECONDS = 0.4  # a caption stays this long after its last word, unless the next one starts first
 MIN_SECONDS = 1.0  # shortest time a caption is on screen, when the next one leaves room
 MIN_STEP_SECONDS = 0.3  # a caption starts at least this long after the one before
+JOIN_PAUSE_SECONDS = 2.0  # over a longer silence, the words after a dash, colon or semicolon wait for their own caption
 ANCHOR_SLACK_SECONDS = 3.0  # a named start word may come this much before where the caption's words sit
 
 SYSTEM = """You decide where the English subtitles of a recorded talk break into captions. The English is a \
@@ -61,10 +71,15 @@ the same caption: never end a caption on words that need the next ones to make s
 with the tail of the previous phrase. For example, not "The king's son, a prince" / "born into a royal family, \
 can he grow up in one day?" but "The king's son, a prince born into a royal family," / "can he grow up in one day?".
 3. A caption has at most {max_chars} characters (two lines of {line_chars}). Split a longer sentence at its most \
-natural break: after a clause, at a comma or dash, or before "and", "but", "because", "so", "that". Prefer \
-captions of 25 to 80 characters; join a very short sentence with its neighbour when they belong together and fit.
-4. Readability and flow matter more than anything else.
-5. For each caption, "gu" is the number of the Gujarati word where the speaker starts saying what the caption \
+natural break: after a clause, at a comma, or before "and", "but", "because", "so", "that". Prefer captions of 25 \
+to 80 characters; join a very short sentence with its neighbour when they belong together and fit.
+4. Never end a caption on a dash, a colon or a semicolon: it leaves the sentence hanging until the next caption. \
+Keep the words on both sides of the mark in one caption, and break before or after them instead. For example, not \
+"When the rain came down all night, we stayed in and told stories;" / "nobody in the house minded at all." but \
+"When the rain came down all night," / "we stayed in and told stories; nobody in the house minded at all.". Only when \
+the two sides cannot share a caption may one end there.
+5. Readability and flow matter more than anything else.
+6. For each caption, "gu" is the number of the Gujarati word where the speaker starts saying what the caption \
 says. Gujarati word order differs from English, so choose the word where this caption's content begins in the \
 speech, which is not always the word that translates its first English word. The numbers must increase from one \
 caption to the next.
@@ -263,18 +278,71 @@ def fit(captions: list[dict], original: str) -> list[dict]:
     return out
 
 
-def join_split_phrases(captions: list[dict]) -> list[dict]:
-    """Merge a caption that ends mid-phrase (no sentence or phrase mark) into the next one when both fit in one
-    caption, so words that belong together are shown together. A word broken at a dash is joined back without a
-    space. The merged caption keeps the first one's start word."""
+def drop_bad_starts(material: Material, captions: list[dict]) -> list[dict]:
+    """`captions` without the start words (`gu`) that cannot be right. One is kept only when it is timed, lies in or
+    next to the chunks the caption's English came from, is said around where the caption's words sit and comes after
+    the previous caption's. Done before captions are joined, so each is checked against its own words."""
+    out, last = [], -1
+    for caption in captions:
+        a, b = caption["span"]
+        gu = caption.get("gu")
+        ok = (
+            gu is not None
+            and gu > last
+            and material.gu_time[gu] is not None
+            and material.word_unit[a] - 1 <= material.gu_unit[gu] <= material.word_unit[b - 1] + 1
+            # and said around where the caption's words sit in the speech, not after them
+            and material.word_time(a, True, snap=True) - ANCHOR_SLACK_SECONDS
+            <= material.gu_time[gu]["start"]
+            < material.word_time(b - 1, False, snap=True)
+        )
+        if ok:
+            last = gu
+        out.append({**caption, "gu": gu if ok else None})
+    return out
+
+
+def silence_between(material: Material, before: dict, after: dict) -> float:
+    """The longest stretch without speech, in seconds, from caption `before`'s last word to the start of `after`."""
+    gu, longest = after["gu"], 0.0
+    heard = material.word_time(before["span"][1] - 1, False, snap=True)  # an estimate, which can come out too late
+    if gu is None:
+        start = material.word_time(after["span"][0], True, snap=True)
+    else:
+        start = material.gu_time[gu]["start"]
+        if gu and material.gu_time[gu - 1] is not None:
+            heard = min(heard, material.gu_time[gu - 1]["end"])
+    for time in material.gu_time:
+        if time is not None and heard <= time["start"] < start:
+            longest, heard = max(longest, time["start"] - heard), time["end"]
+    return max(longest, start - heard)
+
+
+def join_split_phrases(captions: list[dict], silence=lambda before, after: 0.0) -> list[dict]:
+    """Merge a caption into the next one when both fit in one caption and the first is left unfinished, so words that
+    belong together are shown together: first those that end mid-phrase, with no mark, then those that end on a dash,
+    colon or semicolon. After such a mark speakers often stop, so there the two are joined only when the `silence`
+    between them (in seconds) is short, or the rest would be on screen well before it is said."""
+
+    def mid_phrase(before: dict, after: dict) -> bool:
+        return not _ends(before["text"], SENTENCE_END + PHRASE_END + HANGING)
+
+    def hanging(before: dict, after: dict) -> bool:
+        return _ends(before["text"], HANGING) and silence(before, after) <= JOIN_PAUSE_SECONDS
+
+    return _joined(_joined(captions, mid_phrase), hanging)
+
+
+def _joined(captions: list[dict], wanted) -> list[dict]:
+    """`captions` with each one for which `wanted(it, the next)` is true merged into the next when both fit. A word
+    broken at a dash is joined back without a space. The merged caption keeps the first one's start word."""
     out: list[dict] = []
     for caption in captions:
         if out:
             before = out[-1]
             shared = before["span"][1] > caption["span"][0]  # broken inside a word, e.g. "here—" / "I'm"
             text = before["text"] + ("" if shared else " ") + caption["text"]
-            open_ended = not _ends(before["text"], SENTENCE_END + PHRASE_END)
-            if open_ended and len(text) <= MAX_CUE_CHARS:
+            if len(text) <= MAX_CUE_CHARS and wanted(before, caption):
                 out[-1] = {"text": text, "span": (before["span"][0], caption["span"][1]), "gu": before["gu"]}
                 continue
         out.append(caption)
@@ -297,27 +365,10 @@ def ask(llm, prompt: str, original: str, numbered: int) -> tuple[list[dict] | No
 
 def place(material: Material, captions: list[dict]) -> list[dict]:
     """Start and end times for captions in order. Each has its `text`, `span` = the [first, last) English words it
-    shows (a word broken at a dash belongs to both captions), and `gu`, a global Gujarati word index or None. A start
-    word is used only when it is timed, lies in or next to the chunks the caption's English came from, is said around
-    where the caption's words sit and comes after the previous caption's."""
+    shows (a word broken at a dash belongs to both captions), and `gu`, the Gujarati word it starts at (a global index
+    that passed drop_bad_starts) or None."""
     spans = [tuple(caption["span"]) for caption in captions]
-    anchors: list[int | None] = []
-    last = -1
-    for caption, (a, b) in zip(captions, spans):
-        gu = caption.get("gu")
-        ok = (
-            gu is not None
-            and gu > last
-            and material.gu_time[gu] is not None
-            and material.word_unit[a] - 1 <= material.gu_unit[gu] <= material.word_unit[b - 1] + 1
-            # and said around where the caption's words sit in the speech, not after them
-            and material.word_time(a, True, snap=True) - ANCHOR_SLACK_SECONDS
-            <= material.gu_time[gu]["start"]
-            < material.word_time(b - 1, False, snap=True)
-        )
-        anchors.append(gu if ok else None)
-        if ok:
-            last = gu
+    anchors: list[int | None] = [caption["gu"] for caption in captions]
     starts = []
     for (a, _), gu in zip(spans, anchors):
         start = material.gu_time[gu]["start"] if gu is not None else material.word_time(a, True, snap=True)
@@ -519,7 +570,9 @@ def run_captions(
                 }
             )
 
-    placed = place(material, join_split_phrases(captions))
+    captions = drop_bad_starts(material, captions)
+    joined = join_split_phrases(captions, lambda before, after: silence_between(material, before, after))
+    placed = place(material, joined)
     write_json(
         paths["captions_json"],
         {

@@ -24,7 +24,10 @@ from transcriber.files.subtitles import SENTENCE_END, write_srt
 from transcriber.files.textutil import escape_tags, fmt_time, gujarati_ratio, sha, write_json
 from transcriber.speech.postprocess import drop_cut_stop
 
-PROMPT_VERSION = "flow-v2"
+PROMPT_VERSION = "flow-v3"  # v3: full stops and commas instead of dashes, semicolons and colons
+# Earlier versions whose English is kept: fixing a word in a talk made with one translates only the part it is in, and
+# an interrupted translation goes on, instead of paying for the whole talk again.
+KEPT_VERSIONS = {"flow-v2"}
 PARAGRAPH_GAP_SECONDS = 1.5
 BATCH_SEGMENTS = 6  # chunks translated together: about two and a half minutes of speech
 CONTEXT_SEGMENTS = 3  # earlier chunks shown with their English
@@ -77,6 +80,11 @@ repeating it, and if it stops mid-sentence, finish that sentence. <after> holds 
 only; when it has English already, your last share must lead into it.
 - Be faithful. Do not add, drop, summarize, explain or correct what the speaker said, and keep who does and says \
 what: the same people, subjects and quotations as the Gujarati. No notes or commentary.
+- Do not use em dashes (—): an aside goes between commas, and an afterthought becomes its own sentence. Keep colons \
+and semicolons rare, even before a quotation: a full stop or a comma does their work. The English is shown as \
+subtitles, and a line that ends on a dash, colon or semicolon leaves the viewer hanging. For example, not "We know the road \
+well; he walked it every day—even in the rain" but "We know the road well. He walked it every day, even in the rain." \
+This changes nothing where a sentence runs on into the next segment: it still gets no full stop at the split.
 - Keep names, places, honorifics and terms of art (Swamiji, Maharaj); spell them consistently with \
 the English before and the glossary.
 - If a segment is already entirely English, return it unchanged.
@@ -285,6 +293,11 @@ def _settings(meta: dict) -> dict:
     return {key: value for key, value in meta.items() if key != "source"}
 
 
+def _same_version(meta: dict) -> dict:
+    """`meta` with a kept earlier version of the instructions counted as the present one."""
+    return {**meta, "prompt_version": PROMPT_VERSION} if meta.get("prompt_version") in KEPT_VERSIONS else meta
+
+
 # What may change under an interrupted translation without refusing to go on: the transcript (a word fix) and the
 # channel profile. Both happen in the web app, which has no --reset.
 RESTART_QUIETLY = {"source", "channel"}
@@ -300,6 +313,7 @@ def _restarts_quietly(partial: Path, meta: dict) -> bool:
         return False
     if not isinstance(saved, dict):
         return False
+    saved = _same_version(saved)
     changed = {key for key in saved.keys() | meta.keys() if saved.get(key) != meta.get(key)}
     return bool(changed) and changed <= RESTART_QUIETLY
 
@@ -311,7 +325,8 @@ def _unchanged(previous: Path, units: list[dict], meta: dict):
         old = json.loads(previous.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
-    segments = old.get("segments", []) if old.get("settings") == _settings(meta) and not old.get("sample") else []
+    same = _same_version(old.get("settings") or {}) == _settings(meta)
+    segments = old.get("segments", []) if same and not old.get("sample") else []
     if len(segments) != len(units):
         return
     for index, (unit, segment) in enumerate(zip(units, segments)):
@@ -366,7 +381,7 @@ def run_translation(
     if partial.exists():
         lines = partial.read_text(encoding="utf-8").splitlines()
         try:
-            saved = json.loads(lines[0]).get("meta") if lines else None
+            saved = _same_version(json.loads(lines[0]).get("meta") or {}) if lines else None
         except ValueError:
             saved = None
         if saved != meta:
