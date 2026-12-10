@@ -440,6 +440,28 @@ class TestFaultsHere(ParallelBase):
         self.assertEqual(client.post(f"/api/jobs/{job_id}/resume").status_code, 202)
         self.assertTrue(until(lambda: len(self.gpu.started) == 2))
 
+    def test_a_pause_pressed_as_a_failure_is_saved_is_not_left_for_the_resume(self):
+        app = self.app()
+        client, catalogue = app.test_client(), app.extensions["asr_site"].catalogue
+        job_id = self.add(client)[0].json["id"]
+        self.assertTrue(until(lambda: self.gpu.started and self.statuses(client) == ["loading"]))
+        save, paused = catalogue.update_meta, []
+
+        def slow(run_dir, change):
+            if not paused and threading.current_thread().name.startswith("asr-gpu"):
+                state = {}
+                change(state)
+                if "failed" in state:
+                    paused.append(client.post(f"/api/jobs/{job_id}/pause").status_code)
+            return save(run_dir, change)
+
+        with patch.object(catalogue, "update_meta", slow):
+            self.gpu.finish(0, code=1, logs=("Error: no sound",))
+            self.assertTrue(until(lambda: self.statuses(client) == ["error"]))
+        self.assertEqual(paused, [200])
+        self.assertEqual(client.post(f"/api/jobs/{job_id}/resume").status_code, 202)
+        self.assertTrue(until(lambda: len(self.gpu.started) == 2))
+
     def test_a_resume_is_not_undone_by_the_turn_it_follows(self):
         app = self.app(gpus=1)
         client, site = app.test_client(), app.extensions["asr_site"]
@@ -527,6 +549,13 @@ class TestRestarts(ParallelBase):
         app = self.restart()
         self.assertEqual(len(self.queued(app)), 1)
         self.assertEqual(self.meta(run_dir)["resumes"], 1)
+
+    def test_a_talk_an_older_version_gave_up_on_still_waits_for_you(self):
+        """That version left only the count of restarts. A start of its own would be paid for unasked."""
+        self.unfinished(1, resumes=3)
+        app = self.restart()
+        self.assertEqual(self.queued(app), [])
+        self.assertEqual(self.statuses(app.test_client()), ["error"])
 
     def test_a_job_that_ended_with_an_error_shows_it_and_is_not_run_again(self):
         execution = "projects/p/locations/r/jobs/gpu/executions/gpu-9"

@@ -202,6 +202,8 @@ select{height:44px;padding:0 12px;border-radius:var(--r-field);border:1px solid 
 .status-detail{margin:6px 0 0;font-size:13px;color:var(--muted);line-height:1.5}
 .spinner{flex:none;width:22px;height:22px;border:2px solid var(--rule);border-top-color:var(--accent);border-radius:50%;animation:spin 1s linear infinite}
 .textbar{margin-top:30px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+/* The message beside the buttons wraps within the row: the text below must not move as you fix the next word. */
+.textbar .hint{flex:1 1 200px}
 .textbar-tools{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .hint{margin:0;font-size:14px;color:var(--muted)}
 .edit-note{color:#1F5F2C;font-weight:500}
@@ -467,6 +469,7 @@ button.activity-row:hover{background:var(--hover)}
   .rename-row{flex-wrap:wrap}
   .rename input{flex-basis:100%;height:48px;font-size:20px}
   .run-top{flex-wrap:nowrap}
+  .textbar-tools{gap:4px} .textbar-tools .btn{padding:0 10px}  /* Undo, Copy and the scripts on one row */
   .run-top .meta{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .run-actions{flex:none;flex-wrap:nowrap}
   #delete-button{width:36px;padding:0}

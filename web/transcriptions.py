@@ -143,6 +143,7 @@ class Transcriptions(Part):
                 self.on_gpu.pop(job_id, None)  # the GPU job of the turn before has its place kept by that turn's thread
             self.sequence += 1
             self.site.steps.tasks[(job_id, "transcribe")] = token
+            self.site.steps.stopping.pop((job_id, "transcribe"), None)  # a pause pressed as the turn before it ended
             self.jobs[job_id].update(status="queued", message=message, seq=self.sequence)
         self.gpu.submit(self.process, job_id, token)
 

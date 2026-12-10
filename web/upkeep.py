@@ -343,7 +343,8 @@ class Upkeep(Part):
             # Still transcribing on the GPU job: follow it again. Not a restart of the work, so not counted.
             self.site.transcriptions.queue_transcription(job["id"], "Transcribing", following=execution)
             return
-        if transcribe and self.gpu_jobs and not execution:
+        cut_short = meta.get("resumes", 0)
+        if transcribe and self.gpu_jobs and not execution and cut_short < MAX_RESUMES:
             self.site.transcriptions.queue_transcription(job["id"], "Queued for transcription")
             return
         pending = [key for key in meta.get("pending", []) if key in STAGES] if job["status"] == "complete" else []
@@ -364,7 +365,7 @@ class Upkeep(Part):
             pending = [key for key in pending if key not in off]
         if not transcribe and not pending:
             return
-        if meta.get("resumes", 0) >= MAX_RESUMES:
+        if cut_short >= MAX_RESUMES:
             self.give_up(job, run_dir, transcribe, pending)
             return
         self.site.catalogue.update_meta(run_dir, lambda meta: meta.update(resumes=meta.get("resumes", 0) + 1))
