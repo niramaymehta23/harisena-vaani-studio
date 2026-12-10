@@ -3,12 +3,15 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HariSena Vaani Studio · {{ "Online" if hosted else "Local" }} workspace</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo.svg') }}" type="image/svg+xml">
+  <link rel="icon" href="{{ url_for('static', filename='logo-32.png') }}" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='logo-180.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <script src="{{ url_for('static', filename='app.js') }}" defer></script>
 </head>
 <body data-hosted="{{ 1 if hosted else 0 }}" data-chunk-bytes="{{ chunk_bytes }}" data-max-upload-mb="{{ max_upload_mb }}">
 <header class="topbar">
-  <a class="brand" href="/" id="home-link" aria-label="HariSena Vaani Studio home"><span class="brand-mark" lang="gu">અ</span><span class="brand-name">HariSena Vaani Studio</span></a>
+  <a class="brand" href="/" id="home-link" aria-label="HariSena Vaani Studio home"><img class="brand-mark" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="34" height="34"><span class="brand-name">HariSena Vaani Studio</span></a>
   <div class="top-actions">
     <button class="btn" id="all-talks" type="button" hidden><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h8"/></svg><span class="btn-text">All talks</span></button>
     <button class="btn" id="search-btn" type="button" aria-label="Search all talks" title="Search all talks ( / )"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.5 10.5 3.6 3.6"/></svg><span class="btn-text">Search</span></button>

@@ -95,6 +95,20 @@ class TestPassword(HostedBase):
         self.assertEqual(client.get("/").status_code, 200)
         self.assertEqual(client.get("/api/history").status_code, 200)
 
+    def test_both_pages_show_the_logo_and_it_needs_no_password(self):
+        client = self.app(password="open sesame").test_client()
+        pages = [client.get("/login").get_data(as_text=True)]
+        client.post("/login", data={"password": "open sesame"})
+        pages.append(client.get("/").get_data(as_text=True))
+        visitor = self.app(password="open sesame").test_client()
+        for name, kind in (("logo.svg", "image/svg+xml"), ("logo-32.png", "image/png"), ("logo-180.png", "image/png")):
+            for page in pages:
+                self.assertIn(f'href="/static/{name}"', page)  # the tab, older browsers' tab, a phone's home screen
+            with visitor.get(f"/static/{name}") as answer:
+                self.assertEqual((answer.status_code, answer.mimetype), (200, kind))
+        for page in pages:
+            self.assertIn('<img class="brand-mark" src="/static/logo.svg"', page)
+
     def test_no_password_means_open(self):
         client = self.app().test_client()
         self.assertEqual(client.get("/").status_code, 200)
