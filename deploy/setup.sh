@@ -12,11 +12,11 @@ gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregi
 gcloud artifacts repositories describe "$REPO" --location "$REGION" >/dev/null 2>&1 ||
   gcloud artifacts repositories create "$REPO" --repository-format docker --location "$REGION"
 
-# Recordings and transcripts. They are kept until you delete them (no automatic deletion).
+# Recordings and transcripts. They are kept until you delete them (no automatic deletion), and can't be made public.
 if ! gcloud storage buckets describe "gs://$BUCKET" >/dev/null 2>&1; then
   gcloud storage buckets create "gs://$BUCKET" --location "$REGION" --uniform-bucket-level-access
 fi
-gcloud storage buckets update "gs://$BUCKET" --clear-lifecycle >/dev/null
+gcloud storage buckets update "gs://$BUCKET" --clear-lifecycle --public-access-prevention >/dev/null
 
 secret() {  # secret NAME VALUE: create or add a new version, without echoing the value
   if gcloud secrets describe "$1" >/dev/null 2>&1; then

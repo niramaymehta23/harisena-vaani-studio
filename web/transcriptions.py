@@ -18,6 +18,7 @@ from transcriber.speech.dictionary import dictionary_path
 from web import usage
 from web.cloudjobs import RemoteRun, run_remote, still_running
 from web.parts import ACTIVE, Part, get, post
+from web.reports import talk_failed
 from web.runfiles import paused_message, read_meta, remove_folder
 from web.workers import last_error, log_failure, run_worker, stop_worker
 
@@ -31,6 +32,7 @@ GPU_LIMIT_TAKEN_MESSAGE = (
 )
 STILL_STOPPING = "This recording is still being stopped. Try again in a moment."
 FAULT_HERE = "The site could not finish this transcription. Resume to try again."
+NO_ROOM = 256  # run_on_gpu's answer when the GPU limit let no job start: no exit code a job can have
 END_WAIT_SECONDS = 60  # how long a talk's place waits, once its result is in, for its GPU job to have ended
 
 
@@ -167,10 +169,10 @@ class Transcriptions(Part):
             else:
                 code, logs, ending = self.run_on_gpu(job, run_dir, command, on_event, on_start)
             self.settle(job, run_dir, code, logs, self.site.steps.finished_worker(job_id, "transcribe", token))
-        except Exception:
+        except Exception as error:
             with self.lock:  # its GPU job may still run, and ends by itself at its time limit
                 ending, wait = self.on_gpu.get(job_id), gpu_timeout(job.get("duration"))
-            self.broke_down(job, run_dir, token)
+            self.broke_down(job, run_dir, token, error)
         finally:
             with self.lock:
                 if self.site.steps.tasks.get((job_id, "transcribe")) in {None, token}:  # else it was resumed already
@@ -192,7 +194,7 @@ class Transcriptions(Part):
         except OSError as error:
             print(f"{Path(run_dir).name}: could not save {', '.join(fields)} ({error}).", flush=True)
 
-    def broke_down(self, job, run_dir, token) -> None:
+    def broke_down(self, job, run_dir, token, error) -> None:
         """A fault on this site, not in the recording, ended a talk's turn: say so, rather than show it under way for
         ever. The chunks done are kept, so a resume goes on after them."""
         traceback.print_exc()
@@ -203,6 +205,7 @@ class Transcriptions(Part):
         self.note(run_dir, failed=FAULT_HERE)
         with self.lock:
             job.update(status="error", message=FAULT_HERE)
+        talk_failed(self.settings, job["id"], "Transcription", f"{FAULT_HERE} ({error!r})")
         self.site.catalogue.save_catalogue()
 
     def followed(self, job, run_dir, event) -> None:
@@ -239,9 +242,16 @@ class Transcriptions(Part):
 
     def run_on_gpu(self, job, run_dir, command, on_event, on_start) -> tuple[int, list[str], str | None]:
         """Transcribe on the GPU job, following the execution a restart left behind when there is one. Returns the exit
-        code, the last log lines, and the execution when Cloud Run has not said yet that it ended."""
+        code (or NO_ROOM), the last log lines, and the execution when Cloud Run has not said yet that it ended."""
         timeout = gpu_timeout(job.get("duration"))
+        meta = read_meta(run_dir)
         last = {"execution": None, "ended": False}
+
+        def before_start():
+            if meta.get("execution") and meta.get("resumes"):
+                lost = "Its GPU job ended without a result, so the site is starting it again."
+                talk_failed(self.settings, job["id"], "Transcription", lost)
+            return self.let_through(job["id"], timeout)
 
         def on_execution(name):
             if name:
@@ -263,8 +273,8 @@ class Transcriptions(Part):
                 run_dir=run_dir,
                 step="transcribe",
                 timeout_seconds=timeout,
-                saved=read_meta(run_dir).get("execution"),
-                before_start=lambda: self.let_through(job["id"], timeout),
+                saved=meta.get("execution"),
+                before_start=before_start,
                 on_execution=on_execution,
                 on_finish=on_finish,
                 stopped=lambda: self.site.steps.stop_asked(job["id"], "transcribe"),
@@ -272,7 +282,7 @@ class Transcriptions(Part):
             if code and job.get("txt"):
                 code = 0  # it ended while timing the words, the transcript saved by then
         except GpuLimit as error:
-            code, logs = 1, [f"Error: {error}"]
+            code, logs = NO_ROOM, [f"Error: {error}"]
         except (OSError, ValueError, RuntimeError) as error:
             if last["execution"]:
                 raise  # it had started: a fault in following it
@@ -298,8 +308,12 @@ class Transcriptions(Part):
                 self.note(run_dir, resumes=None, failed=None, paused=None)
                 # Gujlish follows straight away; English and the summary wait until you have fixed the words.
                 self.site.steps.queue_stages(job_id, ("gujlish",))
-            except Exception:
-                traceback.print_exc()
+            except Exception as error:
+                with self.lock:
+                    deleted = job_id not in self.jobs
+                if not deleted:  # else there is nothing to go on with
+                    traceback.print_exc()
+                    talk_failed(self.settings, job_id, "Going on after the transcript", repr(error))
             change(status="complete", progress=100, message="Transcript ready")
         elif reason == "pause":
             self.note(run_dir, paused=True)
@@ -309,6 +323,8 @@ class Transcriptions(Part):
             message = last_error(logs, "Transcription stopped. You can retry to resume completed chunks.")
             self.note(run_dir, failed=message)
             change(status="error", message=message)
+            if code != NO_ROOM:  # reaching the limit is not a fault
+                talk_failed(self.settings, job_id, "Transcription", message)
         catalogue.save_catalogue()
 
     def keep_place(self, execution: str, run_dir: Path, seconds: float) -> None:

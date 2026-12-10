@@ -14,8 +14,9 @@ Here the site is only put together. Each part has its own module: web/site.py na
 import os
 from datetime import timedelta
 
-from flask import Flask
+from flask import Flask, got_request_exception
 
+from web.reports import request_crashed
 from web.settings import Settings
 from web.site import Site
 
@@ -49,6 +50,7 @@ def create_app(
     app.before_request(site.access.guard_requests)
     app.after_request(site.access.secure_headers)
     app.register_error_handler(413, site.access.too_large)
+    got_request_exception.connect(request_crashed, app)
     for part in site.parts:
         part.add_routes(app)
     return app

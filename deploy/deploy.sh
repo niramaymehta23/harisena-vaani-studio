@@ -13,6 +13,15 @@ if [[ -n "$(git status --porcelain)" && "${ALLOW_DIRTY:-}" != "1" ]]; then
   echo "Commit or stash your changes first (the image is named after the commit). ALLOW_DIRTY=1 overrides." >&2
   exit 1
 fi
+# What is deployed goes live at once, so it has to pass its tests first. Nothing has been asked of Google yet.
+if [[ "${SKIP_TESTS:-}" != "1" ]]; then
+  echo "Running the tests (a minute or so)..."
+  if ! results=$("$TEST_PYTHON" -m unittest discover -s tests 2>&1); then
+    tail -n 40 <<< "$results" >&2
+    echo "The tests failed, so nothing was deployed. They ran with $TEST_PYTHON (TEST_PYTHON); SKIP_TESTS=1 overrides." >&2
+    exit 1
+  fi
+fi
 
 tag="$IMAGE:$(git rev-parse --short HEAD)"
 number=$(gcloud projects describe "$PROJECT_ID" --format 'value(projectNumber)')
@@ -71,6 +80,10 @@ if secret_exists gujlish-gemini-key; then
 fi
 
 stop_if_transcribing
+
+# Nothing in the bucket can be made public while this is on, by a mistake here or in Google's console. Each deploy turns
+# it on again.
+gcloud storage buckets update "gs://$BUCKET" --project "$PROJECT_ID" --public-access-prevention
 
 # Cloud Tasks, for the wake-ups below: switched on before the build, so it is ready by the time the queue is made.
 gcloud services enable cloudtasks.googleapis.com --project "$PROJECT_ID"

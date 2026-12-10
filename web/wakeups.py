@@ -16,6 +16,7 @@ from flask import jsonify, request
 
 from web.googleapi import TASKS_API, GoogleApi
 from web.parts import Part, post
+from web.reports import site_crashed
 
 TOKEN_HEADER = "X-Vaani-Wake"
 LATE_SECONDS = 120  # how long after a job's time limit its wake-up is booked for
@@ -64,6 +65,7 @@ class WakeUps(Part):
             return {"VAANI_JOB_WAKE": self.tasks.book(url, self.headers(job_id), ends_by + LATE_SECONDS)}
         except (OSError, ValueError, KeyError) as error:
             print(f"Could not book a wake-up for run {job_id} ({error}).", flush=True)
+            site_crashed(self.settings, "booking a wake-up", error)  # with a page open nothing else would show it
             return {}
 
     @post("/api/wake/<job_id>")

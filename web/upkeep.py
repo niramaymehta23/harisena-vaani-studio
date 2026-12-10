@@ -13,6 +13,7 @@ from transcriber.files.storage import RUN_STAMP
 from web.names import given_title
 from web.parts import ACTIVE, Part
 from web.recordings import fingerprints
+from web.reports import site_crashed, talk_failed
 from web.runfiles import (
     LEFTOVER_SECONDS,
     holds_run,
@@ -68,7 +69,7 @@ class Upkeep(Part):
             if added and record["status"] == "complete":
                 self.site.searcher.touch(job_id)
             if added and record["unsettled"]:
-                self.resume_run(run_dir)  # nobody could see it until now, so nothing else can be doing its work
+                self.pick_up(run_dir)  # nobody could see it until now, so nothing else can be doing its work
         with self.lock:
             unlisted = [
                 job for job_id, job in self.jobs.items() if job_id not in listed and job["status"] not in ACTIVE
@@ -107,7 +108,7 @@ class Upkeep(Part):
         if settled and unsettled(meta, job["status"]):
             with self.lock:
                 job["unsettled"] = True
-            self.resume_run(run_dir)
+            self.pick_up(run_dir)
 
     def check_catalogue(self, root: Path) -> None:
         """The background half of a start from the catalogue file: reconcile it, then merge duplicate recordings, which
@@ -292,10 +293,7 @@ class Upkeep(Part):
             waiting = self.site.catalogue.run_dirs()
         # The talks on the GPU job first, as each holds a place there already; then the others in the order added.
         for run_dir in sorted(waiting, key=lambda run: (not read_meta(run).get("execution"), run.name)):
-            try:
-                self.resume_run(run_dir)
-            except Exception:  # the others still go on; this one at the next start
-                traceback.print_exc()
+            self.pick_up(run_dir)
         if self.trusted:
             self.site.catalogue.save_catalogue()
         if checked:
@@ -304,6 +302,14 @@ class Upkeep(Part):
             )
             self.site.app.extensions["asr_reconcile"] = thread
             thread.start()
+
+    def pick_up(self, run_dir: Path) -> None:
+        """resume_run(), so that one talk it fails on holds up no other: that one is tried again at the next start."""
+        try:
+            self.resume_run(run_dir)
+        except Exception as error:
+            traceback.print_exc()
+            site_crashed(self.settings, "resuming a talk after a restart", error)
 
     def resume_run(self, run_dir: Path) -> None:
         """Pick up what a restart cut short in one run, from its RUN_FILE. After MAX_RESUMES restarts in a row it waits
@@ -359,21 +365,34 @@ class Upkeep(Part):
         if not transcribe and not pending:
             return
         if meta.get("resumes", 0) >= MAX_RESUMES:
-            self.site.catalogue.update_meta(run_dir, lambda meta: meta.pop("pending", None))
-            with self.lock:
-                if transcribe:
-                    job["message"] = f"Stopped after {MAX_RESUMES} server restarts in a row. Resume to try again."
-                for key in pending:
-                    job[key] = {
-                        "status": "error",
-                        "message": "Stopped after several server restarts. Start it again.",
-                    }
+            self.give_up(job, run_dir, transcribe, pending)
             return
         self.site.catalogue.update_meta(run_dir, lambda meta: meta.update(resumes=meta.get("resumes", 0) + 1))
         if transcribe:
             self.site.transcriptions.queue_transcription(job["id"], "Continuing after a server restart")
         else:
             self.site.steps.queue_stages(job["id"], pending, meta.get("engine", "auto"))
+
+    def give_up(self, job: dict, run_dir: Path, transcribe: bool, pending: list[str]) -> None:
+        """Leave a run's unfinished work until you start it again. Its RUN_FILE says so, so no later restart looks at
+        it again."""
+        message = "Stopped after several server restarts. Start it again."
+        if transcribe:
+            message = f"Stopped after {MAX_RESUMES} server restarts in a row. Resume to try again."
+
+        def change(meta):
+            meta.pop("pending", None)
+            if transcribe:
+                meta["failed"] = message
+
+        self.site.catalogue.update_meta(run_dir, change)
+        with self.lock:
+            if transcribe:
+                job["message"] = message
+            for key in pending:
+                job[key] = {"status": "error", "message": message}
+        step = "Transcription" if transcribe else ", ".join(STAGES[key].verb for key in pending)
+        talk_failed(self.settings, job["id"], step, message)
 
     def remove_run(self, job: dict, running: list) -> None:
         """Wait for the run's processes to stop, then delete its folder and, if no other run uses it, its recording."""

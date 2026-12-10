@@ -16,6 +16,7 @@ from transcriber.english.llm import gemini_available
 from transcriber.files.storage import ROOT
 from transcriber.speech.dictionary import dictionary_path
 from web.parts import Part, get, post
+from web.reports import talk_failed
 from web.runfiles import remove_folder
 from web.workers import (
     PROGRESS_EVENTS,
@@ -118,9 +119,11 @@ class Steps(Part):
     def run_queued(self, job_id, steps, token):
         try:
             self.run_stages(job_id, steps, token)
-        except Exception:
+        except Exception as error:
             traceback.print_exc()
             self.broke_down(job_id, [key for key, _ in steps], token)
+            verbs = ", ".join(STAGES[key].verb for key, _ in steps)
+            talk_failed(self.settings, job_id, verbs, f"{FAULT_HERE} ({error!r})")
         finally:
             with self.lock:
                 self.queued.discard(token)
@@ -178,6 +181,7 @@ class Steps(Part):
             log_failure(f"{verb} for run {job_id}", code, logs)
             message = last_error(logs, f"{verb} stopped. Start it again to resume.")
             self.set_stage(job, key, status="error", message=plain_error(message) if self.settings.hosted else message)
+            talk_failed(self.settings, job_id, verb, message)
         done = job[key]["status"] == "complete"
         self.site.catalogue.finish_pending(job["run_dir"], {key}, progressed=done)
         self.site.catalogue.save_catalogue()

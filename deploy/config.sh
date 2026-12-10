@@ -13,6 +13,12 @@ BUCKET="${BUCKET:-${PROJECT_ID}-gujlish-data}"
 REPO="${REPO:-gujlish}"
 IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/${SERVICE}"
 
+# What deploy.sh runs the tests with before it deploys anything: a Python that has requirements-test.txt installed.
+if [[ -z "${TEST_PYTHON:-}" ]]; then
+  TEST_PYTHON=python3
+  [[ -x .venv/bin/python ]] && TEST_PYTHON=.venv/bin/python
+fi
+
 # Cost guardrails (see docs/deploy-cloud-run.md, "Costs").
 WEB_CPU="${WEB_CPU:-1}"                     # the website's CPU and memory (the word-timing model needs ~2 GiB)
 WEB_MEMORY="${WEB_MEMORY:-4Gi}"
