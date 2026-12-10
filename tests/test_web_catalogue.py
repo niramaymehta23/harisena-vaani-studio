@@ -51,8 +51,9 @@ def owner_of(visitor: str) -> str:
 
 
 class StorageTrips:
-    """Counts what this thread asks of the storage folder, as the bucket would see it: listings (a folder's contents),
-    reads (opening or checking a file) and writes. Other threads, such as the background reconcile, are not counted."""
+    """Counts what this thread, and the ones that read a talk's files for it, ask of the storage folder, as the bucket
+    would see it: listings (a folder's contents), reads (opening or checking a file) and writes. Other threads, such as
+    the background reconcile, are not counted."""
 
     def __init__(self, root: Path):
         self.root = str(root)
@@ -62,12 +63,17 @@ class StorageTrips:
         thread, trips = threading.get_ident(), []
         real = {"scandir": os.scandir, "listdir": os.listdir, "stat": os.stat, "lstat": os.lstat, "open": io.open}
 
+        def counted_thread():
+            return threading.get_ident() == thread or threading.current_thread().name.startswith(
+                talkfiles.READER_THREADS
+            )
+
         def note(kind, path):
             try:
                 name = os.fsdecode(os.fspath(path))
             except TypeError:
                 return  # a file descriptor
-            if threading.get_ident() == thread and name.startswith(self.root):
+            if counted_thread() and name.startswith(self.root):
                 trips.append((kind, name))
 
         def listing(name):
@@ -384,17 +390,17 @@ class TestChangesShow(CatalogueBase):
         """A talk opened while a word fix is being saved may read the files from before the fix: that response may
         show the old words, but the cache must not keep them."""
         self.start()  # a server that has cached nothing, so the next open reads the files
-        real = talkfiles.load_gujlish
+        real = talkfiles.gujlish_from
         fixed = []
 
-        def load_gujlish(path, segments):  # called after the transcript was read: fix a word now
+        def gujlish_from(raw, segments):  # called after the files were read: fix a word now
             if not fixed:
                 fixed.append(True)
                 body = {"segment": 0, "start": 1, "end": 2, "heard": "વાત", "correct": "વાર્તા", "remember": False}
                 self.assertEqual(self.client.post(f"/api/jobs/{self.job_id}/edit", json=body).status_code, 200)
-            return real(path, segments)
+            return real(raw, segments)
 
-        with patch("web.talkfiles.load_gujlish", side_effect=load_gujlish):
+        with patch("web.talkfiles.gujlish_from", side_effect=gujlish_from):
             raced = self.open(self.job_id)
         self.assertEqual(raced["segments"][0]["text"], "આજે વાત")  # read before the fix
         self.assertEqual(self.open(self.job_id)["segments"][0]["text"], "આજે વાર્તા")
@@ -429,7 +435,7 @@ class TestChangesShow(CatalogueBase):
 
     def test_output_that_does_not_load_is_read_again_next_time(self):
         self.start()  # a server that has cached nothing, so the next open reads the files
-        with patch("web.talkfiles.load_gujlish", return_value=(None, "")):  # e.g. a passing storage error
+        with patch("web.talkfiles.gujlish_from", return_value=(None, "")):  # e.g. a passing storage error
             self.assertIsNone(self.open(self.job_id)["gujlish_tokens"])
         self.assertEqual(self.open(self.job_id)["gujlish_tokens"], GUJLISH)
 

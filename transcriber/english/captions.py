@@ -446,11 +446,19 @@ def captions_current(transcript_json: Path, label: str | None = None) -> bool:
     """Whether the saved captions were made from the current English translation."""
     paths = stage_paths(Path(transcript_json), label)
     try:
-        english = json.loads(paths["translation_json"].read_text(encoding="utf-8"))
-        captions = json.loads(paths["captions_json"].read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        english = paths["translation_json"].read_text(encoding="utf-8")
+        captions = paths["captions_json"].read_text(encoding="utf-8")
+    except (OSError, ValueError):  # ValueError: not UTF-8
         return False
-    return captions.get("english") == english_key(english)
+    return captions_match(english, captions)
+
+
+def captions_match(english: str, captions: str) -> bool:
+    """captions_current, for the two files' text already read."""
+    try:
+        return json.loads(captions).get("english") == english_key(json.loads(english))
+    except ValueError:
+        return False
 
 
 def run_captions(
