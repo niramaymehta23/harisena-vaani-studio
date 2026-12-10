@@ -166,7 +166,7 @@ def local_site(test, english=False):
         (root / "dictionary.json").write_text(json.dumps(dictionary, ensure_ascii=False), encoding="utf-8")
         for name, value in (("TRANSCRIPTS", root / "transcripts"), ("DATA", root), ("RECORDINGS", root / "recordings")):
             stack.enter_context(patch(f"transcriber.files.storage.{name}", value))
-        stack.enter_context(patch("web.server.xlit_installed", return_value=False))
+        stack.enter_context(patch("web.fixes.xlit_installed", return_value=False))
         stack.enter_context(patch.dict("os.environ", {}, clear=False))
         app = create_app(executor=DeferredExecutor())
         try:

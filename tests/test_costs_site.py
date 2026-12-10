@@ -46,7 +46,7 @@ class TestStageTime(unittest.TestCase):
                 (self.run_dir / "talk.flex.en.json").write_text('{"kind": "translation", "segments": []}')
             return code, ["Done:" if not code else "Error: it failed"]
 
-        with patch("web.server.run_worker", side_effect=worker), patch("builtins.print"):
+        with patch("web.steps.run_worker", side_effect=worker), patch("builtins.print"):
             function(*args)
         return client.get(f"/api/jobs/{job_id}").json["translation"]["status"]
 

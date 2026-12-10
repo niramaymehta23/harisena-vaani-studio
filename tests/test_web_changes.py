@@ -13,11 +13,11 @@ from collections import Counter
 from pathlib import Path
 from unittest.mock import patch
 
-import web.server as server
 from tests.helpers import DeferredExecutor, stop_search_at_end
 from tests.test_web_catalogue import VISITOR, CatalogueBase
 from tests.test_web_talks import held_once
 from transcriber.english.captions import english_key
+from web import fixes
 from web.server import create_app
 
 CHANGED = "This part of the transcript has changed. Reload the page and try again."
@@ -71,7 +71,7 @@ class LocalTalk(unittest.TestCase):
             patcher = patch(f"transcriber.files.storage.{name}", value)
             patcher.start()
             self.addCleanup(patcher.stop)
-        no_engine = patch("web.server.xlit_installed", return_value=False)
+        no_engine = patch("web.fixes.xlit_installed", return_value=False)
         no_engine.start()
         self.addCleanup(no_engine.stop)
         self.app = create_app(executor=DeferredExecutor())
@@ -285,7 +285,7 @@ class TestChanges(LocalTalk):
         fixes = [
             {"kind": "fix", "segment": 0, "start": i, "end": i + 1, "heard": "સુરેસ", "correct": "સુરેશ"} for i in range(6)
         ]
-        with patch("web.server.save_clip", side_effect=save_clip):
+        with patch("web.fixes.save_clip", side_effect=save_clip):
             self.assertEqual(self.changes(*fixes).status_code, 200)
             self.assertTrue(done.wait(5))
             time.sleep(0.1)  # a sixth would have come by now
@@ -317,7 +317,7 @@ class TestChanges(LocalTalk):
         fixes = [
             {"kind": "fix", "segment": 0, "start": i, "end": i + 1, "heard": "સુરેસ", "correct": "સુરેશ"} for i in range(6)
         ]
-        with patch("web.server.save_clip", side_effect=save_clip):
+        with patch("web.fixes.save_clip", side_effect=save_clip):
             self.assertEqual(self.changes(fixes[0]).status_code, 200)
             self.assertTrue(cutting.wait(5))
             self.assertEqual(self.changes(*fixes[1:]).status_code, 200)  # drops the first example
@@ -379,7 +379,7 @@ class TestChanges(LocalTalk):
         self.assertEqual(self.post("dismiss", DISMISS).json, {"dismissed": True})
 
     def test_the_lines_come_from_the_save_when_the_talk_does_not_read(self):
-        with patch("web.server.talk_files", side_effect=OSError("storage unreachable")):
+        with patch("web.talks.talk_files", side_effect=OSError("storage unreachable")):
             response = self.changes(FIX_ALL)
         self.assertEqual(response.status_code, 200, response.json)
         opened = self.client.get(f"/api/jobs/{self.job_id}").json
@@ -452,7 +452,7 @@ class TestTalkInMemory(CatalogueBase):
         self.assertEqual(opened["gujlish_tokens"], [["aaje", "katha"], ["ha", "sures", "katha"], ["bas."]])
 
     def test_a_failure_after_the_writes_still_counts_as_saved(self):
-        real, calls = server.talk_rev, []
+        real, calls = fixes.talk_rev, []
 
         def talk_rev(*args):
             calls.append(args)
@@ -460,7 +460,7 @@ class TestTalkInMemory(CatalogueBase):
                 raise OSError("storage unreachable")
             return real(*args)
 
-        with patch("web.server.talk_rev", side_effect=talk_rev):
+        with patch("web.fixes.talk_rev", side_effect=talk_rev):
             self.assertTrue(self.changes(FIX_TALK)["results"][0]["ok"])
         self.assertEqual(self.open(self.job_id), self.fresh_open(self.job_id))
         self.assertEqual(self.open(self.job_id)["segments"][0]["text"], "આજે કથા")
@@ -468,7 +468,7 @@ class TestTalkInMemory(CatalogueBase):
     def test_an_unexpected_error_after_the_writes_still_counts_as_saved(self):
         """Not only a storage error: whatever goes wrong while the talk in memory is brought up to date, the fix was
         saved, and the talk is read again next time rather than shown as it was."""
-        real, calls = server.talk_rev, []
+        real, calls = fixes.talk_rev, []
 
         def talk_rev(*args):
             calls.append(args)
@@ -476,15 +476,15 @@ class TestTalkInMemory(CatalogueBase):
                 raise ValueError("not a storage error")
             return real(*args)
 
-        with patch("web.server.talk_rev", side_effect=talk_rev):
+        with patch("web.fixes.talk_rev", side_effect=talk_rev):
             self.assertTrue(self.changes(FIX_TALK)["results"][0]["ok"])
         self.assertEqual(self.open(self.job_id), self.fresh_open(self.job_id))
         self.assertEqual(self.open(self.job_id)["segments"][0]["text"], "આજે કથા")
 
     def held_save(self):
         """A word fix being saved in another thread, held as its transcript is written; and how to let it go on."""
-        save, saving, go_on = held_once(server.save_transcript, self.transcript(self.run_dir).name)
-        holding = patch("web.server.save_transcript", side_effect=save)
+        save, saving, go_on = held_once(fixes.save_transcript, self.transcript(self.run_dir).name)
+        holding = patch("web.fixes.save_transcript", side_effect=save)
         holding.start()
         self.addCleanup(holding.stop)
         answers = {}

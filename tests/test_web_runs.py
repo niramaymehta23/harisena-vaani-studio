@@ -8,7 +8,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.helpers import DeferredExecutor, FakeWorker, event, stop_search_at_end
-from web.server import RUN_FILE, STOPPED, create_app, run_id
+from transcriber.files.storage import RUN_FILE
+from web.runfiles import run_id
+from web.server import create_app
+from web.steps import STOPPED
 
 
 class TestRuns(unittest.TestCase):
@@ -29,9 +32,10 @@ class TestRuns(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.stopped = []
-        stops = patch("web.server.stop_worker", side_effect=self.stopped.append)
-        stops.start()
-        self.addCleanup(stops.stop)
+        for part in ("steps", "talks", "transcriptions"):  # each looks the name up itself
+            stops = patch(f"web.{part}.stop_worker", side_effect=self.stopped.append)
+            stops.start()
+            self.addCleanup(stops.stop)
         self.start_server()
 
     def start_server(self):
@@ -60,7 +64,7 @@ class TestRuns(unittest.TestCase):
 
     def run_task(self, worker=None):
         function, args = self.executor.tasks.pop(0)
-        with patch("web.server.subprocess.Popen", return_value=worker) as popen:
+        with patch("subprocess.Popen", return_value=worker) as popen:
             function(*args)
         return popen.call_count
 

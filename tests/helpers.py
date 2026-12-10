@@ -2,7 +2,7 @@
 
 import json
 
-import web.server
+import web.searching
 from transcriber.english.llm import LLMError
 from web.search.gemini import Embedder
 
@@ -15,7 +15,7 @@ class OfflineEmbedder(Embedder):
         raise LLMError("Tests never send text to Google")
 
 
-web.server.Embedder = OfflineEmbedder  # every test module that starts the site imports this one
+web.searching.Embedder = OfflineEmbedder  # every test module that starts the site imports this one
 
 
 class DeferredExecutor:

@@ -1,7 +1,7 @@
 """Word fixes show at once and are saved in the background (REQ-007 to REQ-012 of the instant-fixes plan).
 
 The page runs as in tests/test_page_fixer_compat.py: all of web/static/app.js in Node, in a page built from
-web/templates/index.html, with fake timers and a fake server. Here the fake server saves as web.server.make_changes
+web/templates/index.html, with fake timers and a fake server. Here the fake server saves as web.fixes.Fixes.make_changes
 does (punctuation kept, marks shifted, a refused change holding back later ones in its lines, the answer carrying the
 lines it changed), and a scenario can hold its answers, make the next one fail or get lost, or change a line behind
 the page's back, as another tab would. Where the page puts the new words is checked against the real server."""
@@ -41,7 +41,7 @@ BLUR = (
     " const k = this.childNodes.indexOf(child); if (k >= 0) this.childNodes.splice(k, 1); child.parentNode = null; }"
 )  # as a browser does: a focused element that leaves the page (or moves) is no longer focused
 SERVER = r"""
-  // ---- (test_page_fixes) The server as web.server.make_changes saves ----
+  // ---- (test_page_fixes) The server as web.fixes.Fixes.make_changes saves ----
   const HELD_BACK = "An earlier fix in this line wasn't saved.";
   const EDGES = /^[.,!?;:"'()[\]{}…।॥]+|[.,!?;:"'()[\]{}…।॥]+$/g;  // transcriber.speech.postprocess.EDGE_PUNCTUATION
   function splitEdges(token) {
@@ -88,7 +88,7 @@ SERVER = r"""
     list.splice(k, 1); changed.add(number);
     return { ok: true, dismissed: true };
   }
-  function makeChange(item, changed, held) {  // web.server.apply_change
+  function makeChange(item, changed, held) {  // web.fixes.Fixes.apply_change
     if (item.kind === 'fix') { const error = checkFix(item); if (error) return { ok: false, error }; }
     const number = Number(item.segment), segment = talk.segments[number];
     let result;
@@ -136,7 +136,7 @@ SERVER = r"""
       if (result.ok) { const { ok, ...rest } = result; return [200, rest]; }
       return [result.error === CHANGED ? 409 : 400, { error: result.error }];
     }
-    if (method === 'POST' && STEPS_STARTED.some(name => path === `${talkPath}/${name}`)) {  // web.server.start_stage
+    if (method === 'POST' && STEPS_STARTED.some(name => path === `${talkPath}/${name}`)) {  // web.steps.Steps.start_stage
       if (path.endsWith('/gujlish')) serverStage('gujlish', 'queued');
       return [200, { started: true }];
     }

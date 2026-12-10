@@ -15,7 +15,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from transcriber.speech import align, audio_stream, dictionary
-from web.server import probe_audio
+from web.uploads import probe_audio
 
 
 def readers(upload: Path, output: Path) -> dict:

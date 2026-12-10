@@ -6,10 +6,18 @@ PROJECT_ID="${PROJECT_ID:-your-project-id}"
 REGION="${REGION:-asia-southeast1}"         # Singapore: closest Cloud Run L4 GPU region to India
 SERVICE="${SERVICE:-gujarati-transcriber}"  # the website: CPU only, never a GPU
 GPU_JOB="${GPU_JOB:-${SERVICE}-gpu}"        # the Cloud Run job that transcribes one recording on an L4 GPU, then exits
+GPUS="${GPUS:-3}"                           # talks transcribed at once, the rest wait: a project may use 3 L4 GPUs unasked
+WAKE_QUEUE="${WAKE_QUEUE:-${SERVICE}-wake}" # the Cloud Tasks queue that wakes the website when a GPU job ends
 MODELS="${MODELS:-flex}"                    # personal use behind a password; serving others needs Bodhan AI's approval
 BUCKET="${BUCKET:-${PROJECT_ID}-gujlish-data}"
 REPO="${REPO:-gujlish}"
 IMAGE="${REGION}-docker.pkg.dev/${PROJECT_ID}/${REPO}/${SERVICE}"
+
+# What deploy.sh runs the tests with before it deploys anything: a Python that has requirements-test.txt installed.
+if [[ -z "${TEST_PYTHON:-}" ]]; then
+  TEST_PYTHON=python3
+  [[ -x .venv/bin/python ]] && TEST_PYTHON=.venv/bin/python
+fi
 
 # Cost guardrails (see docs/deploy-cloud-run.md, "Costs").
 WEB_CPU="${WEB_CPU:-1}"                     # the website's CPU and memory (the word-timing model needs ~2 GiB)

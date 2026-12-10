@@ -12,7 +12,8 @@ from docx import Document
 from scripts.evaluate import error_rate, normalize
 from tests.helpers import DeferredExecutor, stop_search_at_end
 from transcriber.english.captions import english_key
-from web.server import create_app, markdown_docx
+from web.documents import markdown_docx
+from web.server import create_app
 
 
 class TestStages(unittest.TestCase):

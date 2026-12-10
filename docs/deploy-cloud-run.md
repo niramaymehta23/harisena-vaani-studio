@@ -3,7 +3,7 @@
 This runs the transcriber on Google Cloud Run in two parts:
 
 - **The website** (`SERVICE`): a small **CPU-only** service that scales to zero when nobody uses it. Anyone with the link (and the password) can open it from any device or network. Opening it, leaving a tab open, sharing the link or a bot visiting it never switches on a GPU.
-- **The GPU job** (`GPU_JOB`): a Cloud Run job with one NVIDIA L4 GPU. The website starts one run of it for each recording; it transcribes, saves the transcript to the bucket and exits. **The GPU is billed only while a recording is being transcribed.**
+- **The GPU job** (`GPU_JOB`): a Cloud Run job with one NVIDIA L4 GPU. The website starts one run of it for each recording, up to three at once; it transcribes, saves the transcript to the bucket, times every word (a few seconds, so ▶ in the word fixer plays at once) and exits. **The GPU is billed only while a recording is being transcribed.**
 
 Each transcription waits a minute or two for the job to start and load the model; Gujlish, translation, captions and summaries run on the website and start at once.
 
@@ -24,12 +24,12 @@ This deployment runs **Flex only** (`MODELS="flex"` in `deploy/config.sh`) for t
 | Upload size limit | 300 MB | `VAANI_MAX_UPLOAD_MB` |
 | Recording length limit | 90 minutes | `VAANI_MAX_MINUTES` |
 | Recordings and results deleted | Never: kept in your bucket until you delete them | `VAANI_RETENTION_HOURS` |
-| One recording transcribed (or waiting) at a time on the whole site | Always | — |
+| Recordings transcribed at once on the whole site; the rest wait and start by themselves | 3 | `GPUS` in `deploy/config.local.sh` (no more than your GPU quota) |
 | Translation and summaries | On when a Gemini key is stored (setup asks for it); Gemini runs on your API key | `VAANI_ALLOW_GEMINI` |
 | Search: finding words | Always | — |
 | Search: similar meaning and questions | With translation: on when a Gemini key is stored | `VAANI_ALLOW_GEMINI` |
 | Most requests sent to Gemini in a day (UTC) | No limit | `GEMINI_CALLS_PER_DAY` in `deploy/config.local.sh` |
-| Large uploads | Sent in 8 MB pieces, because Cloud Run caps one request at 32 MB | — |
+| Uploads | Straight from the browser to the storage bucket, three at a time; in 8 MB pieces through the website when the bucket can't be reached | — |
 
 The site password is the account: everyone who signs in, on any device, sees, opens, renames and deletes the same talks, and **Sign out** (in Details) asks for the password again. Without a password, anyone with the address can. A browser's signed cookie only keeps a half-sent upload to that browser.
 
@@ -43,7 +43,7 @@ The site password is the account: everyone who signs in, on any device, sees, op
    gcloud auth login
    ```
 4. **Hugging Face token.** At [huggingface.co/settings/tokens](https://huggingface.co/settings/tokens), create a token with **read** access. The build uses it to download the models.
-5. **GPU quota.** A project gets a quota of 3 L4 GPUs (without zonal redundancy) automatically on its first GPU deployment in a region, which is more than this setup uses. Only request more under IAM & Admin → Quotas if a deploy reports a quota error.
+5. **GPU quota.** A project gets a quota of 3 L4 GPUs (without zonal redundancy) automatically on its first GPU deployment in a region, which is what this setup uses (`GPUS`). Only request more under IAM & Admin → Quotas if a deploy reports a quota error.
 6. **Create `deploy/config.local.sh`** (Git ignores it) with your `PROJECT_ID="..."` and any other settings from `deploy/config.sh` you want to change. Set `PROJECT_ID`, and choose a `REGION` that offers Cloud Run L4 GPUs (see Google's [Cloud Run GPU docs](https://cloud.google.com/run/docs/configuring/services/gpu) for the current list; pick the one nearest your users).
 7. **Run the setup script** from the repository folder. It turns on the needed Google services, creates the image repository, storage bucket and secrets, and grants permissions. It asks for your Hugging Face token and a site password without displaying them.
    ```bash
@@ -58,11 +58,17 @@ deploy/deploy.sh
 
 The script builds the image on Google Cloud Build (the first build downloads PyTorch and the model, so allow 15–30 minutes), then deploys it. It prints the site's address (`https://…run.app`) at the end. Run the same command to ship later changes.
 
+It runs the tests first and deploys nothing when one fails. They need the packages in `requirements-test.txt`: the script uses `.venv/bin/python` when the folder has one, else `python3`, or the Python you name in `TEST_PYTHON`. `SKIP_TESTS=1` overrides.
+
+It also refuses to deploy while a recording is being transcribed: for a few minutes the old website runs beside the new one, and both would start the next recording waiting, each on its own GPU. `ALLOW_RUNNING=1` overrides.
+
 Main Cloud Run settings, all in `deploy/deploy.sh` and `deploy/config.sh`:
 
 - **Website:** 1 CPU, 4 GB memory, **no GPU**, at most one instance, minimum zero. The script checks after every deploy that the website has no GPU, and takes it offline if it does.
 - **GPU job:** one L4 GPU, 4 CPUs, 16 GB memory, one task, no automatic retries. Each run has a time limit from the recording's length (15 minutes to 1 hour; a 12-minute talk takes about 3.5 minutes), so a stuck job cannot run on.
-- **One transcription at a time.** Recordings queue on the website and show how many are ahead.
+- **Three transcriptions at a time** (`GPUS`). Each has its own run of the GPU job, so a talk costs the same as when they ran one after another. The rest wait on the website, show how many are ahead, and start by themselves.
+- **Working with every page closed** (`WAKE_QUEUE`): Cloud Run switches the website off about 15 minutes after its last request. So before each GPU job the website books a wake-up, one request to itself, in a [Cloud Tasks](https://cloud.google.com/tasks/docs) queue, and the job sends it off as it ends. The website then takes in the transcript, writes the Gujlish and starts the next waiting talk. A wake-up costs nothing but the website's time (a penny or two); if none could be booked, talks are taken in and started when someone next opens the site.
+- **Uploads go straight to the bucket.** The website gives the browser an address that accepts that one file and nothing else. The bucket is locked against public access (Google's "public access prevention"), which setup and every deploy switch on again. Once a file has arrived the website checks it as it always did. Keep the page open until a file has been sent; after that it can be closed.
 - **Recordings and results** are stored in the Cloud Storage bucket, mounted at `/data`, with one copy of each recording: `recordings/.fingerprints.json` keeps each file's SHA-256, and each time an instance starts it merges identical copies and removes leftovers from uploads that never became a run. So is your correction dictionary (`dictionary.json`, with its audio clips in `dictionary-clips/`), so fixes made on the site survive restarts and redeploys.
 
 ## Package versions
@@ -112,6 +118,15 @@ gcloud run services remove-iam-policy-binding gujarati-transcriber --region asia
 ```bash
 gcloud run services add-iam-policy-binding gujarati-transcriber --region asia-southeast1 --member=allUsers --role=roles/run.invoker
 ```
+
+## Emails when something breaks
+
+When a transcription or one of the steps after it fails, or the website itself crashes, the website reports it to Google's [Error Reporting](https://docs.cloud.google.com/error-reporting/docs), which can email you. A paused talk and a reached GPU limit are not failures, so they are not reported. The emails are switched on once, by hand:
+
+1. Open [Error Reporting](https://console.cloud.google.com/errors) in Google's console and choose your project.
+2. Press **Configure notifications**, choose your email address and save. Setting `ALERT_EMAIL` puts your address in that list; without it, add one there under **Manage notification channels**.
+
+Each talk or step that fails sends one email with the reason and a link to the talk. The same crash of the website sends about one a day, however often it happens, and a kind of crash Google has not seen before can send a second, with the place in the code. Google sends no more than 20 of these emails in an hour. The emails need the website to be running: when a GPU job dies with every page closed, its wake-up brings the website back, which reports it and starts the talk again, at most three times in a row.
 
 ## Rolling back
 

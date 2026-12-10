@@ -17,7 +17,8 @@ from transcriber.files.storage import new_run, run_paths
 from transcriber.speech.cli import _decode_chunk, build_parser, run
 from transcriber.speech.postprocess import drop_cut_stop, drop_cut_stops, merge_segments
 from transcriber.speech.segmenter import AudioChunk
-from web.server import create_app, transcript_docx
+from web.documents import transcript_docx
+from web.server import create_app
 
 
 class TestMergeAndRedecode(unittest.TestCase):

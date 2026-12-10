@@ -11,6 +11,7 @@ from transcriber.english.enrich import STAGE_ERRORS, add_llm_arguments, run_stag
 from transcriber.files.storage import TRANSCRIPTS, new_run, run_label, run_paths
 from transcriber.files.subtitles import write_srt
 from transcriber.files.textutil import print_event, write_json
+from transcriber.speech import align
 from transcriber.speech.audio_stream import (
     CHUNK_SECONDS,
     GUJLISH_CHUNK_SECONDS,
@@ -87,6 +88,16 @@ def _decode_chunk(backend, chunk, mode: str) -> dict:
     return segment
 
 
+def _time_words(json_path: Path, source: Path, device: str, sounds: list) -> None:
+    """Time every word while the sound is decoded and the GPU is here, so playing a word or captioning the talk never
+    waits for it (transcriber/speech/align.py). The transcript is saved by now: a failure leaves it as it is, and the
+    words are timed when they are needed."""
+    try:
+        align.run_alignment(json_path, source, align.Aligner(device), samples=sounds)
+    except Exception as error:
+        print(f"The words are not timed yet ({error!r})", flush=True)
+
+
 def run(args, progress=None) -> tuple[Path, Path, Path | None]:
     source = args.audio.expanduser().resolve()
     if not source.is_file():
@@ -155,6 +166,7 @@ def run(args, progress=None) -> tuple[Path, Path, Path | None]:
         flush=True,
     )
     backend = None
+    sounds = []  # each chunk's, kept only to time its words afterwards
     chunk_count = 0
     duration = 0.0
     chunk_seconds = CHUNK_SECONDS if args.model == "flex" else GUJLISH_CHUNK_SECONDS
@@ -165,6 +177,8 @@ def run(args, progress=None) -> tuple[Path, Path, Path | None]:
     ):
         chunk_count = index + 1
         duration = max(duration, chunk.window_end or chunk.end)
+        if args.word_times:
+            sounds.append(chunk.samples)
         if index < len(segments):
             notify("transcribing", processed=chunk.end, chunks=index + 1)
             continue
@@ -230,6 +244,8 @@ def run(args, progress=None) -> tuple[Path, Path, Path | None]:
         created_plot = plot_path
     checkpoint_path.unlink(missing_ok=True)
     notify("complete", processed=duration, txt=str(text_path), json=str(json_path))
+    if args.word_times:
+        _time_words(json_path, source, device, sounds)
     return text_path, json_path, created_plot
 
 
@@ -273,6 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Correction dictionary saved by the web app (dictionary.json): fixes the words set to always and marks the rest as suggestions",
     )
     parser.add_argument("--gujlish", action="store_true", help="After transcribing, also write the Gujlish version")
+    parser.add_argument("--word-times", action="store_true", help="After transcribing, also time every word")
     parser.add_argument("--plot", action="store_true", help="After Gujlish transcription, write one confidence plot")
     parser.add_argument("--reset", action="store_true", help="Discard the matching partial checkpoint")
     parser.add_argument(

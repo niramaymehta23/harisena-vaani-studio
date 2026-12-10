@@ -13,11 +13,14 @@ from unittest.mock import patch
 
 from flask import Request
 
-import web.server as server
 from tests.test_hosted import HostedBase
 from tests.test_web_catalogue import ALL_STAGES, STRANGER, CatalogueBase
 from transcriber.english.summarize import UNTITLED
-from web.server import CATALOGUE_VERSION, RUN_FILE, TITLE_LIMIT
+from transcriber.files.storage import RUN_FILE
+from web import catalogue, fixes, talks, uploads
+from web.catalogue import CATALOGUE_VERSION
+from web.names import TITLE_LIMIT
+from web.runfiles import DELETED_FILE
 
 PASSWORD = "open sesame"
 NOTHING = {"listing": 0, "read": 0, "write": 0}
@@ -77,50 +80,42 @@ class TestOneAccount(HostedBase):
         self.assertEqual(laptop.put(f"/api/uploads/{upload_id}?offset=0", data=b"a").status_code, 404)
         self.assertEqual(phone.put(f"/api/uploads/{upload_id}?offset=0", data=b"a").status_code, 200)
 
-    def test_one_recording_transcribes_at_a_time_for_the_whole_site(self):
+    def test_every_devices_recordings_wait_in_one_line(self):
         app = self.app(password=PASSWORD)
         phone, laptop = self.signed_in(app), self.signed_in(app)
-        sent = self.upload(laptop, self.source.read_bytes())  # sent while the site was free
-        part = list((self.root / "tmp" / "vaani-uploads").glob(f"*-{sent}.part"))
-        self.assertEqual(len(part), 1)
         first = self.start_job(phone).json["id"]
-        busy = laptop.post("/api/uploads")  # told before sending the file, not after
-        self.assertEqual(busy.status_code, 429)
-        self.assertIn("already being transcribed", busy.json["error"])
-        refused = laptop.post("/api/jobs", data={"upload_id": sent, "name": "talk.wav", "model": "flex"})
-        self.assertEqual(refused.status_code, 429)
-        self.assertFalse(part[0].exists())  # a refused upload is not kept
-        self.assertEqual(phone.post(f"/api/jobs/{first}/pause").status_code, 200)  # waiting, so paused at once
         second = self.start_job(laptop)
         self.assertEqual(second.status_code, 202, second.json)
-        resumed = phone.post(f"/api/jobs/{first}/resume")
-        self.assertEqual(resumed.status_code, 429)
-        self.assertEqual(app.extensions["asr_jobs"][first]["status"], "paused")
-        self.assertEqual(laptop.post(f"/api/jobs/{second.json['id']}/pause").status_code, 200)
+        second = second.json["id"]
+        self.assertEqual([laptop.get(f"/api/jobs/{job}").json["ahead"] for job in (first, second)], [0, 1])
+        self.assertEqual(phone.post(f"/api/jobs/{first}/pause").status_code, 200)  # waiting, so paused at once
+        self.assertEqual(phone.get(f"/api/jobs/{second}").json["ahead"], 0)
         self.assertEqual(phone.post(f"/api/jobs/{first}/resume").status_code, 202)
+        self.assertEqual(phone.get(f"/api/jobs/{first}").json["ahead"], 1)  # resumed, it waits behind the others
 
-    def test_two_starts_at_once_are_never_both_let_through(self):
+    def test_two_starts_at_once_both_become_talks(self):
         app = self.app(password=PASSWORD)
         phone, laptop = self.signed_in(app), self.signed_in(app)
         audio = self.source.read_bytes()
         sent = {"phone": self.upload(phone, audio), "laptop": self.upload(laptop, audio)}
-        probe, probing, go_on = held_once(server.probe_audio, self.source.name)
+        probe, probing, go_on = held_once(uploads.probe_audio, self.source.name)
         started = {}
 
         def start(device, client):
             form = {"upload_id": sent[device], "name": self.source.name, "model": "flex"}
             started[device] = client.post("/api/jobs", data=form)
 
-        with patch("web.server.probe_audio", side_effect=probe):
+        with patch("web.uploads.probe_audio", side_effect=probe):
             phone_start = Thread(target=start, args=("phone", phone))
             phone_start.start()
-            self.assertTrue(probing.wait(5))  # the phone's start is let through and checking its audio
+            self.assertTrue(probing.wait(5))  # the phone's start is checking its audio
             start("laptop", laptop)
             go_on.set()
             phone_start.join(5)
-        self.assertEqual((started["phone"].status_code, started["laptop"].status_code), (202, 429))
-        self.assertEqual(len(app.extensions["asr_jobs"]), 1)
-        self.assertEqual(laptop.post("/api/uploads").status_code, 429)  # the place is the queued run's now
+        self.assertEqual((started["phone"].status_code, started["laptop"].status_code), (202, 202))
+        talks = app.extensions["asr_jobs"].values()
+        self.assertEqual(len(talks), 2)
+        self.assertEqual(len({talk["source"] for talk in talks}), 1)  # the same audio, stored once
 
     def test_a_failed_recording_does_not_hold_the_site(self):
         app = self.app(password=PASSWORD)
@@ -276,7 +271,7 @@ class TestNames(CatalogueBase):
             self.write_summary(run_dir, "Seva in daily life")  # written before the YouTube details
             return 1, ["Error: the YouTube details could not be written."]
 
-        with patch("web.server.run_worker", side_effect=worker):
+        with patch("web.steps.run_worker", side_effect=worker):
             function(*args)
         self.assertEqual(self.open(job_id)["summary"]["status"], "error")
         self.assertEqual(self.naming(), ("Seva in daily life", "summary"))
@@ -342,13 +337,13 @@ class TestNames(CatalogueBase):
         run_dir = self.add_talk(1)
         self.start()
         job_id = self.history()[0]["id"]
-        write, writing, go_on = held_once(server.write_json, RUN_FILE)
+        write, writing, go_on = held_once(catalogue.write_json, RUN_FILE)
         answers = {}
 
         def ask(action, client, **body):
             answers[action] = client.post(f"/api/jobs/{job_id}/{action}", **body)
 
-        with patch("web.server.write_json", side_effect=write):
+        with patch("web.catalogue.write_json", side_effect=write):
             rename = Thread(target=ask, args=("rename", self.client), kwargs={"json": {"title": "Satsang"}})
             rename.start()
             self.assertTrue(writing.wait(5))
@@ -376,14 +371,14 @@ class TestNames(CatalogueBase):
         run_dir = self.add_talk(1)
         self.start()
         job_id = self.history()[0]["id"]
-        save, saving, go_on = held_once(server.save_transcript, self.transcript(run_dir).name)
+        save, saving, go_on = held_once(fixes.save_transcript, self.transcript(run_dir).name)
         answers = {}
 
         def ask(action, client, **body):
             answers[action] = client.post(f"/api/jobs/{job_id}/{action}", **body)
 
         fix = {"segment": 0, "start": 1, "end": 2, "heard": "વાત", "correct": "કથા", "remember": False}
-        with patch("web.server.save_transcript", side_effect=save):
+        with patch("web.fixes.save_transcript", side_effect=save):
             edit = Thread(target=ask, args=("edit", self.client), kwargs={"json": fix})
             edit.start()
             self.assertTrue(saving.wait(5))
@@ -466,10 +461,10 @@ class TestRetentionAndRestarts(CatalogueBase):
         run_dir = self.old_talk()
         self.start(retention_hours=24)
         (job_id,) = self.jobs()
-        save, saving, go_on = held_once(server.save_transcript, self.transcript(run_dir).name)
+        save, saving, go_on = held_once(fixes.save_transcript, self.transcript(run_dir).name)
         answers = {}
         fix = {"segment": 0, "start": 1, "end": 2, "heard": "વાત", "correct": "કથા", "remember": False}
-        with patch("web.server.save_transcript", side_effect=save):
+        with patch("web.fixes.save_transcript", side_effect=save):
             edit = Thread(target=lambda: answers.update(edit=self.client.post(f"/api/jobs/{job_id}/edit", json=fix)))
             edit.start()
             self.assertTrue(saving.wait(5))
@@ -498,14 +493,14 @@ class TestRetentionAndRestarts(CatalogueBase):
         run_dir = self.add_talk(1)
         self.start()
         job_id = self.history()[0]["id"]
-        real = server.Thread
+        real = talks.Thread
 
         def no_removal(*args, target=None, **kwargs):
             if getattr(target, "__name__", "") == "remove_run":
                 return real(target=lambda: None)  # the server stops before it removes the folder
             return real(*args, target=target, **kwargs)
 
-        with patch("web.server.Thread", no_removal):
+        with patch("web.talks.Thread", no_removal):
             self.assertEqual(self.client.post(f"/api/jobs/{job_id}/delete").status_code, 200)
         self.assertTrue((run_dir / RUN_FILE).exists())
         self.restart()
@@ -526,7 +521,7 @@ class TestRetentionAndRestarts(CatalogueBase):
                     run_dir = self.add_talk(1)
                     if left == "the transcript":
                         (run_dir / RUN_FILE).unlink()
-                    (run_dir / server.DELETED_FILE).touch()
+                    (run_dir / DELETED_FILE).touch()
                     self.restart()
                     self.assertEqual(self.history(), [])
                     self.assertFalse(run_dir.exists())  # the removal is finished
@@ -554,13 +549,13 @@ class TestRetentionAndRestarts(CatalogueBase):
         self.assertEqual(len(self.executor.tasks), 1)
 
     def test_work_picked_up_after_a_restart_keeps_the_sites_rules(self):
-        """As when someone starts it: one transcription at a time on a hosted site, and Gemini only where allowed."""
+        """As when someone starts it: every transcription waits in line, and Gemini only where allowed."""
         self.add_talk(1, finished=False)
         self.add_talk(2, finished=False)
         self.add_talk(3, meta={"pending": ["translation", "gujlish"]})
         self.start(allow_gemini=False)
         jobs = sorted(self.jobs().values(), key=lambda job: job["run_dir"])
-        self.assertEqual(sorted(job["status"] for job in jobs[:2]), ["error", "queued"])  # the other waits for you
+        self.assertEqual([job["status"] for job in jobs[:2]], ["queued", "queued"])
         self.assertEqual(jobs[2]["translation"]["status"], "error")
         self.assertIn("not enabled", jobs[2]["translation"]["message"])
         self.assertEqual(jobs[2]["gujlish"]["status"], "queued")  # needs no Gemini

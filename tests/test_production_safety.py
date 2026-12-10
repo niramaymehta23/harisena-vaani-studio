@@ -16,9 +16,11 @@ from unittest.mock import patch
 from tests.helpers import DeferredExecutor, background_check_done, stop_search_at_end, wait_for_background_check
 from tests.test_hosted import HostedBase
 from tests.test_web_gpu_jobs import EXECUTION, FakeJobs
+from transcriber.files.storage import RUN_FILE
 from transcriber.speech.cli import build_parser, run
 from web.cloudjobs import FOLLOW_GRACE_SECONDS, events_file, run_remote
-from web.server import RUN_FILE, create_app, run_id
+from web.runfiles import run_id
+from web.server import create_app
 from web.settings import Settings
 
 OLD = 1_600_000_000  # a modification time well past the leftover age
@@ -321,7 +323,7 @@ class TestGpuJobWrites(unittest.TestCase):
 
 class TestGpuJobCommand(unittest.TestCase):
     """The GPU job runs the command in its environment, which the website sets when it starts the job: it runs a
-    transcription as the website starts one (web/server.py, process), and nothing else."""
+    transcription as the website starts one (web/transcriptions.py, process), and nothing else."""
 
     def setUp(self):
         self.job = load_job_script()

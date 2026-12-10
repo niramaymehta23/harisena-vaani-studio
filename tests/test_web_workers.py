@@ -40,7 +40,7 @@ class TestWorkers(unittest.TestCase):
     def run_task(self, worker):
         """Run the queued task; return the first command it started (all of them are kept in self.commands)."""
         function, args = self.executor.tasks.pop()
-        with patch("web.server.subprocess.Popen", return_value=worker) as popen:
+        with patch("subprocess.Popen", return_value=worker) as popen:
             function(*args)
         self.commands = [call.args[0] for call in popen.call_args_list]
         self.environments = [call.kwargs.get("env") for call in popen.call_args_list]

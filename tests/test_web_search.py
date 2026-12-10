@@ -13,11 +13,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import web.server as web_server
 from tests.helpers import DeferredExecutor, stop_search, stop_search_at_end, wait_for_background_check
 from tests.test_web_catalogue import VISITOR, CatalogueBase
 from tests.test_web_gpu_jobs import EXECUTION, FakeJobs
 from transcriber.english.llm import Completion, LLMError
+from web import upkeep
 from web.search import service as search_service
 from web.search.index import TalkIndex
 from web.search.passages import Passage
@@ -355,7 +355,7 @@ class TestIncrementalUpdates(SearchBase):
             options["on_execution"](None)
             return 0, ["Done:"]
 
-        with patch("web.server.run_remote", side_effect=remote):
+        with patch("web.transcriptions.run_remote", side_effect=remote):
             function(*args)
         self.idle()
         self.assertEqual([talk for talk, _ in self.calls], [job_id])
@@ -449,7 +449,7 @@ class TestSnapshots(SearchBase):
 class TestStartUp(SearchBase):
     def test_search_starts_even_when_resuming_cut_short_work_failed(self):
         self.add_talk(1)
-        real, failed = web_server.read_meta, []
+        real, failed = upkeep.read_meta, []
 
         def flaky(run_dir):
             if not failed:
@@ -457,7 +457,7 @@ class TestStartUp(SearchBase):
                 raise OSError("the storage did not answer")
             return real(run_dir)
 
-        with patch("web.server.read_meta", side_effect=flaky), patch("flask.Flask.log_exception"):
+        with patch("web.upkeep.read_meta", side_effect=flaky), patch("flask.Flask.log_exception"):
             self.start(hosted=False)  # its first request fails
         self.assertTrue(failed)
         self.assertEqual(self.find("vaat")["state"], "ready")
@@ -480,7 +480,9 @@ class TestMoments(SearchBase):
         self.start()
         job_id = self.history()[0]["id"]
         cuts = []
-        with patch("web.server.clip_audio", side_effect=lambda path, start, end: cuts.append((start, end)) or b"RIFF"):
+        with patch(
+            "web.listening.clip_audio", side_effect=lambda path, start, end: cuts.append((start, end)) or b"RIFF"
+        ):
             response = self.client.get(f"/api/jobs/{job_id}/moment", query_string={"start": 2, "end": 100})
             self.assertEqual(response.status_code, 200)
             self.assertEqual(response.mimetype, "audio/wav")
@@ -497,7 +499,9 @@ class TestMoments(SearchBase):
         self.start()
         finished, unfinished = (entry["id"] for entry in sorted(self.history(), key=lambda entry: entry["name"]))
         cuts = []
-        with patch("web.server.clip_audio", side_effect=lambda path, start, end: cuts.append((start, end)) or b"RIFF"):
+        with patch(
+            "web.listening.clip_audio", side_effect=lambda path, start, end: cuts.append((start, end)) or b"RIFF"
+        ):
             self.client.get(f"/api/jobs/{finished}/moment", query_string={"start": 100, "end": 400})
             self.assertEqual(
                 self.client.get(f"/api/jobs/{unfinished}/moment", query_string={"start": 1}).status_code, 404

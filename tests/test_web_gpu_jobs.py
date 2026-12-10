@@ -10,10 +10,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.helpers import DeferredExecutor, stop_search_at_end
+from transcriber.files.storage import RUN_FILE
 from web import usage
 from web.cloudjobs import RemoteRun, events_file, run_remote
-from web.server import RUN_FILE, create_app, gpu_timeout
+from web.server import create_app
 from web.settings import Settings
+from web.transcriptions import gpu_timeout
 
 EXECUTION = "projects/p/locations/r/jobs/gpu/executions/gpu-abc"
 
@@ -238,8 +240,8 @@ class ServerGpuJobTest(unittest.TestCase):
         calls = []
         function, args = self.executor.tasks.pop(0)
         with (
-            patch("web.server.run_remote", side_effect=self.fake_remote(calls)),
-            patch("web.server.subprocess.Popen") as popen,
+            patch("web.transcriptions.run_remote", side_effect=self.fake_remote(calls)),
+            patch("subprocess.Popen") as popen,
         ):
             function(*args)
         popen.assert_not_called()
@@ -264,7 +266,7 @@ class ServerGpuJobTest(unittest.TestCase):
         self.assertNotIn("resumes", self.saved_meta())
         calls = []
         function, args = self.executor.tasks.pop(0)
-        with patch("web.server.run_remote", side_effect=self.fake_remote(calls)):
+        with patch("web.transcriptions.run_remote", side_effect=self.fake_remote(calls)):
             function(*args)
         self.assertEqual(calls[0]["saved"], EXECUTION)
 
@@ -317,16 +319,17 @@ class ServerGpuJobTest(unittest.TestCase):
     def test_a_paused_runs_gpu_job_is_cancelled_after_a_restart(self):
         self.meta(execution=EXECUTION, paused=True)
         self.checkpoint()
-        with patch("web.cloudjobs.time.sleep"):
-            entry = self.client.get("/api/history").json[0]
-            for _ in range(50):  # the stop runs in the background
-                if not self.jobs.running:
-                    break
-                time.sleep(0.01)
+        entry = self.client.get("/api/history").json[0]
         self.assertEqual(entry["status"], "paused")
+        early = self.client.post(f"/api/jobs/{entry['id']}/resume")  # its GPU job still writes to the same folder
+        self.assertEqual((early.status_code, early.json["error"][:34]), (409, "This recording is still being stop"))
+        self.assertEqual(self.saved_meta()["execution"], EXECUTION)  # so another restart ends it too
+        ((function, args),) = self.executor.tasks  # in the GPU queue, as it holds a place until it has ended
+        with patch("web.cloudjobs.time.sleep"):
+            function(*args)
         self.assertEqual(self.jobs.cancelled, [EXECUTION])
         self.assertNotIn("execution", self.saved_meta())
-        self.assertEqual(self.executor.tasks, [])  # not followed again
+        self.assertEqual(self.client.post(f"/api/jobs/{entry['id']}/resume").status_code, 202)
 
     def test_pausing_is_saved_at_once(self):
         """Saved before the GPU job has even stopped, so a restart in between cannot pick the job up again."""
@@ -349,7 +352,10 @@ class ServerGpuJobTest(unittest.TestCase):
             seen["paused_when_stopped"] = self.saved_meta().get("paused")
             release.set()
 
-        with patch("web.server.run_remote", side_effect=remote), patch("web.server.stop_worker", side_effect=stopped):
+        with (
+            patch("web.transcriptions.run_remote", side_effect=remote),
+            patch("web.transcriptions.stop_worker", side_effect=stopped),
+        ):
             thread = threading.Thread(target=function, args=args)
             thread.start()
             self.assertTrue(running.wait(5))

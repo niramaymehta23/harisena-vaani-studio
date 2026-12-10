@@ -28,8 +28,12 @@ from tests.helpers import (
 )
 from tests.test_web_gpu_jobs import EXECUTION, FakeJobs
 from transcriber.english.captions import english_key
-from web.server import CATALOGUE_FILE, CATALOGUE_VERSION, RUN_FILE, ViewCache, create_app
+from transcriber.files.storage import RUN_FILE
+from web import talkfiles
+from web.catalogue import CATALOGUE_FILE, CATALOGUE_VERSION
+from web.server import create_app
 from web.settings import Settings
+from web.talkfiles import ViewCache
 
 VISITOR, STRANGER = "a" * 32, "b" * 32
 SEGMENTS = [{"start": 0, "end": 5, "text": "આજે વાત"}, {"start": 5, "end": 10, "text": "હા સુરેસ"}]
@@ -114,7 +118,7 @@ class Trips:
 class CatalogueBase(unittest.TestCase):
     def setUp(self):
         self.use_new_storage()
-        no_engine = patch("web.server.xlit_installed", return_value=False)  # Gujlish suggestions from known words
+        no_engine = patch("web.fixes.xlit_installed", return_value=False)  # Gujlish suggestions from known words
         no_engine.start()
         self.addCleanup(no_engine.stop)
 
@@ -250,7 +254,10 @@ class CatalogueBase(unittest.TestCase):
             worker_writes(command)
             return 0, ["Done:"]
 
-        with patch("web.server.run_worker", side_effect=worker):
+        with (
+            patch("web.steps.run_worker", side_effect=worker),
+            patch("web.transcriptions.run_worker", side_effect=worker),
+        ):
             function(*args)
 
 
@@ -377,7 +384,7 @@ class TestChangesShow(CatalogueBase):
         """A talk opened while a word fix is being saved may read the files from before the fix: that response may
         show the old words, but the cache must not keep them."""
         self.start()  # a server that has cached nothing, so the next open reads the files
-        real = __import__("web.server", fromlist=["load_gujlish"]).load_gujlish
+        real = talkfiles.load_gujlish
         fixed = []
 
         def load_gujlish(path, segments):  # called after the transcript was read: fix a word now
@@ -387,7 +394,7 @@ class TestChangesShow(CatalogueBase):
                 self.assertEqual(self.client.post(f"/api/jobs/{self.job_id}/edit", json=body).status_code, 200)
             return real(path, segments)
 
-        with patch("web.server.load_gujlish", side_effect=load_gujlish):
+        with patch("web.talkfiles.load_gujlish", side_effect=load_gujlish):
             raced = self.open(self.job_id)
         self.assertEqual(raced["segments"][0]["text"], "આજે વાત")  # read before the fix
         self.assertEqual(self.open(self.job_id)["segments"][0]["text"], "આજે વાર્તા")
@@ -422,7 +429,7 @@ class TestChangesShow(CatalogueBase):
 
     def test_output_that_does_not_load_is_read_again_next_time(self):
         self.start()  # a server that has cached nothing, so the next open reads the files
-        with patch("web.server.load_gujlish", return_value=(None, "")):  # e.g. a passing storage error
+        with patch("web.talkfiles.load_gujlish", return_value=(None, "")):  # e.g. a passing storage error
             self.assertIsNone(self.open(self.job_id)["gujlish_tokens"])
         self.assertEqual(self.open(self.job_id)["gujlish_tokens"], GUJLISH)
 
@@ -444,7 +451,7 @@ class TestGpuResults(CatalogueBase):
 
     def run_transcription(self, run_dir, segments):
         function, args = self.executor.tasks.pop(0)
-        with patch("web.server.run_remote", side_effect=self.gpu_writes(run_dir, segments)):
+        with patch("web.transcriptions.run_remote", side_effect=self.gpu_writes(run_dir, segments)):
             function(*args)
 
     def test_a_transcription_from_the_gpu_job_is_taken_in_when_it_ends(self):
