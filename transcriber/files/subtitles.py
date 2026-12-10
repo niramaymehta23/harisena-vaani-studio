@@ -8,7 +8,8 @@ MAX_LINE_CHARS = 42  # the usual subtitle line length
 MAX_CUE_CHARS = 2 * MAX_LINE_CHARS  # at most two lines on screen at once
 MIN_CUE_CHARS = 20  # a cue shorter than this is too brief to read; a short sentence shares the next one's cue
 SENTENCE_END = ".?!…।॥"
-PHRASE_END = ",;:—–"
+PHRASE_END = ","
+HANGING = "—–;:"  # a cue that ends on one leaves the viewer waiting for the rest, so it is the last choice of break
 QUOTES = "\"'”’)]"
 # Verbs and auxiliaries that usually end a Gujarati clause, in Gujarati and in their Gujlish spellings.
 CLAUSE_END = {
@@ -36,19 +37,23 @@ def _wrap(text: str) -> str:
 
 
 def _strength(word: str) -> int:
-    """How good a place the end of this word is for a cue to end: 3 after a sentence, 2 after a phrase, 1 after a
-    Gujarati clause-final verb (the recognizer rarely punctuates inside a chunk), else 0."""
-    if word.rstrip(QUOTES)[-1:] in SENTENCE_END:
+    """How good a place the end of this word is for a cue to end: 4 after a sentence, 3 after a phrase, 2 after a
+    Gujarati clause-final verb (the recognizer rarely punctuates inside a chunk), 1 after a mark that leaves the
+    sentence hanging, else 0."""
+    mark = word.rstrip(QUOTES)[-1:]
+    if mark in SENTENCE_END:
+        return 4
+    if mark in PHRASE_END:
         return 3
-    if word.rstrip(QUOTES)[-1:] in PHRASE_END:
+    if word.rstrip(HANGING).casefold() in CLAUSE_END:
         return 2
-    return 1 if word.casefold() in CLAUSE_END else 0
+    return 1 if mark in HANGING else 0
 
 
 def _groups(words: list[str]) -> list[list[int]]:
     """Indexes of consecutive words, grouped so each group fits in one cue. A cue ends after a sentence once it is
     long enough to read, and a cue that would overflow is cut at its best break: a sentence end, then a phrase end,
-    then a clause end, then wherever it is full."""
+    then a clause end, then a dash, colon or semicolon, then wherever it is full."""
     groups: list[list[int]] = [[]]
 
     def length(group: list[int]) -> int:
@@ -59,7 +64,7 @@ def _groups(words: list[str]) -> list[list[int]]:
         best = (0, len(group))
         for at, i in enumerate(group[:-1], 1):
             strength = _strength(words[i])
-            if length(group[:at]) >= (MIN_CUE_CHARS if strength == 3 else MAX_CUE_CHARS // 2):
+            if length(group[:at]) >= (MIN_CUE_CHARS if strength == 4 else MAX_CUE_CHARS // 2):
                 best = max(best, (strength, at))
         return best[1] if best[0] else len(group)
 
@@ -70,7 +75,7 @@ def _groups(words: list[str]) -> list[list[int]]:
             groups[-1], group = group[:at], group[at:]
             groups.append(group)
         group.append(index)
-        if _strength(word) == 3 and length(group) >= MIN_CUE_CHARS:
+        if _strength(word) == 4 and length(group) >= MIN_CUE_CHARS:
             groups.append([])
     groups = [group for group in groups if group]
     if len(groups) > 1 and length(groups[-1]) < MIN_CUE_CHARS:  # no word or two left dangling at the end

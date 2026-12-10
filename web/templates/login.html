@@ -3,10 +3,13 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HariSena Vaani Studio · Sign in</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo.svg') }}" type="image/svg+xml">
+  <link rel="icon" href="{{ url_for('static', filename='logo-32.png') }}" sizes="32x32" type="image/png">
+  <link rel="apple-touch-icon" href="{{ url_for('static', filename='logo-180.png') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 </head>
 <body>
-<header class="topbar"><a class="brand" href="/" aria-label="HariSena Vaani Studio home"><span class="brand-mark" lang="gu">અ</span><span class="brand-name">HariSena Vaani Studio</span></a></header>
+<header class="topbar"><a class="brand" href="/" aria-label="HariSena Vaani Studio home"><img class="brand-mark" src="{{ url_for('static', filename='logo.svg') }}" alt="" width="34" height="34"><span class="brand-name">HariSena Vaani Studio</span></a></header>
 <main class="signin">
   <form method="post">
     <h1 class="hero signin-title">Sign in</h1>

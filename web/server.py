@@ -7,7 +7,7 @@ same id, and picks up work a restart cut short. Hosted on Cloud Run, the machine
 
 Hosted, the folders sit in a storage bucket where every file check, listing and read is a network request. There the
 server keeps a catalogue of every run in memory, saved to one file, and keeps finished talks' files in a memory cache, so
-opening the talk list or a finished talk touches no files.
+opening the talk list or a finished talk touches no files. A talk's first open after a start reads them, side by side.
 
 Here the site is only put together. Each part has its own module: web/site.py names them all."""
 
@@ -16,6 +16,7 @@ from datetime import timedelta
 
 from flask import Flask, got_request_exception
 
+from web.compression import compress
 from web.reports import request_crashed
 from web.settings import Settings
 from web.site import Site
@@ -49,6 +50,7 @@ def create_app(
     app.extensions["asr_sign_in"] = site.access.sign_in
     app.before_request(site.access.guard_requests)
     app.after_request(site.access.secure_headers)
+    app.after_request(compress)
     app.register_error_handler(413, site.access.too_large)
     got_request_exception.connect(request_crashed, app)
     for part in site.parts:

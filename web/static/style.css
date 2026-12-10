@@ -47,7 +47,7 @@ h1,h2,h3{margin:0}
 .topbar{display:flex;align-items:center;justify-content:space-between;gap:12px 16px;flex-wrap:wrap;padding:18px 32px}
 .brand{display:flex;align-items:center;gap:10px;text-decoration:none;color:var(--ink)}
 .brand:hover{color:var(--ink)}
-.brand-mark{width:34px;height:34px;border-radius:11px;background:var(--ink);color:var(--amber-wash);display:grid;place-items:center;font-family:var(--gu);font-size:20px}
+.brand-mark{width:34px;height:34px;display:block}
 .brand-name{font-family:var(--display);font-weight:700;font-size:18px;letter-spacing:-.02em}
 .top-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .top-icon{position:relative;color:var(--muted)}
