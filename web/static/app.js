@@ -18,7 +18,7 @@ let islandOpen = false, islandKey = '', islandParts = null, sourceLine = '', log
 // Keyed `${id}:${stage}`: each step's last seen phase, steps just started here (shown before the server says so), and
 // steps you asked to stop. Keyed by talk: names sent to the server and not yet answered, shown over what it last said.
 const seen = new Map(), starting = new Map(), stopAsked = new Set(), renaming = new Map();
-let sel = null, touched = { gu: false, latin: false }, suggestTimer = null, suggestTicket = 0, noteTimer = null;
+let sel = null, touched = { gu: false, latin: false }, suggestTimer = null, noteTimer = null;
 // Word fixes and dismissed suggestions show at once and are saved in the background, in order, one request per talk
 // at a time. outbox: by talk, its changes not yet acknowledged (see queueChange).
 // serverTalk: the talk on screen as the server last gave it; `current` is that with its waiting changes on top.
@@ -1567,11 +1567,16 @@ async function startTalk(item, stored, step) {
 // the other script sits beside it, filled in as you type (Gujlish suggests Gujarati, Gujarati suggests Gujlish).
 function selectedText(latin) { return segmentWords(sel.seg, latin).slice(sel.start, sel.end).join(' '); }
 function countMatches(heard) { return matchPlaces(current.segments, heard).length; }
+// A box you typed in is `touched`. `filledFor`: what the other box said when each was last filled in or left as it was for
+// want of an answer. One filled for other words than the ones being saved is out of date.
+let filledFor = { gu: '', latin: '' };
 function fillEditor(keepTyped) {
   const heard = selectedText(false), heardLatin = current.gujlish_tokens ? selectedText(true) : '';
   $('ed-heard').textContent = heard; $('ed-heard-latin').textContent = heardLatin;
-  if (!keepTyped || !touched.gu) $('ed-gu').value = bare(heard);
-  if (!keepTyped || !touched.latin) $('ed-latin').value = bare(heardLatin);
+  if (!keepTyped || !(touched.gu || touched.latin)) {
+    $('ed-gu').value = bare(heard); $('ed-latin').value = bare(heardLatin);
+    filledFor = { gu: bare(heardLatin), latin: bare(heard) };
+  }
   const total = countMatches(heard);
   $('ed-all-row').hidden = total < 2; $('ed-count').textContent = total;
   $('ed-left').disabled = sel.start === 0;
@@ -1580,6 +1585,7 @@ function fillEditor(keepTyped) {
   describeEdit(); markSelection(); placeEditor(); prepareSound();
 }
 function openEditor() {
+  clearTimeout(suggestTimer);  // asked for the word open before
   touched = { gu: false, latin: false }; $('ed-suggest').replaceChildren(); $('ed-error').textContent = '';
   const latinFirst = script === 'lat' && Boolean(current.gujlish_tokens);
   const main = latinFirst ? $('ed-latin') : $('ed-gu'), other = latinFirst ? $('ed-gu') : $('ed-latin');
@@ -1592,13 +1598,17 @@ function openEditor() {
   $('ed-all').checked = !hint; $('ed-remember').checked = true; $('ed-always').checked = false; $('ed-always-row').hidden = false;
   $('ed-suggestion').hidden = !hint;
   $('ed-save').textContent = hint ? 'Accept ↵' : 'Save ↵';
-  if (hint) { $('ed-suggested').textContent = hint.correct; $('ed-gu').value = hint.correct; $('ed-latin').value = hint.correct_gujlish || ''; touched = { gu: true, latin: Boolean(hint.correct_gujlish) }; }
+  if (hint) {
+    $('ed-suggested').textContent = hint.correct; $('ed-gu').value = hint.correct; $('ed-latin').value = hint.correct_gujlish || '';
+    touched.gu = true; filledFor = { gu: hint.correct_gujlish || '', latin: hint.correct };
+  }
   fillEditor(Boolean(hint));
-  if (hint && !hint.correct_gujlish) { $('ed-latin').value = ''; suggest('latin'); }  // never pair the heard spelling with the new word
+  if (hint && !hint.correct_gujlish) suggest('latin');
   main.focus({ preventScroll: true }); main.select();
 }
 function closeEditor(refocus = false) {
   const was = sel, hadFocus = $('editor').contains(document.activeElement);
+  if (saveWaits()) { heldSave.lost = !refocus; heldSave = null; }  // not by Cancel or Escape: you still meant to save
   stopWords(); dropSound(); sel = null;
   if ($('editor').parentElement !== $('editor-home')) $('editor-home').append($('editor'));
   markSelection();
@@ -1612,20 +1622,29 @@ function placeEditor() {
   if ($('editor').parentElement !== line.parentElement) line.parentElement.append($('editor'));
 }
 function pick(seg, start, end, suggestion = null) {
+  if (saveWaits()) { heldSave.next = { seg, start, end, suggestion, line: words(current.segments[seg].text) }; return; }
   sel = { seg, start, end, suggestion }; openEditor();
   $('editor').scrollIntoView({ block: 'nearest' });  // clear of the dock (scroll-margin in the CSS)
 }
 function suggestionAt(seg, i) { return (current.segments[seg].suggestions || []).find(hint => i >= hint.start && i < hint.end) || null; }
 function leaveSuggestion() {  // the words were changed by hand: an ordinary fix from here on
   if (!sel.suggestion) return;
+  clearTimeout(suggestTimer);
   sel.suggestion = null; touched = { gu: false, latin: false };  // start from the words as heard, not the suggested ones
   $('ed-suggestion').hidden = true; $('ed-save').textContent = 'Save ↵';
 }
 $('ed-more-toggle').addEventListener('click', () => {
   const open = $('ed-more').hidden; $('ed-more').hidden = !open; $('ed-more-toggle').setAttribute('aria-expanded', String(open));
 });
-$('ed-left').addEventListener('click', () => { leaveSuggestion(); sel.start--; fillEditor(true); });
-$('ed-right').addEventListener('click', () => { leaveSuggestion(); sel.end++; fillEditor(true); });
+function widen(before, after) {
+  leaveSuggestion(); heldSave = null;
+  const asHeard = !touched.gu && $('ed-gu').value === bare(selectedText(false));
+  sel.start -= before; sel.end += after;
+  if (asHeard) $('ed-gu').value = bare(selectedText(false));  // only the Gujlish was typed: the added word stays too
+  fillEditor(true);
+}
+$('ed-left').addEventListener('click', () => widen(1, 0));
+$('ed-right').addEventListener('click', () => widen(0, 1));
 $('ed-remember').addEventListener('change', () => { $('ed-always-row').hidden = !$('ed-remember').checked; });
 $('ed-dismiss').addEventListener('click', () => {
   const hint = sel && sel.suggestion;
@@ -1699,28 +1718,51 @@ function chips(options) {
   $('ed-suggest').replaceChildren(...options.map(option => {
     const chip = el('button', 'chip', option); chip.type = 'button'; chip.lang = 'gu';
     chip.classList.toggle('chosen', option === $('ed-gu').value);
-    chip.onclick = () => { $('ed-gu').value = option; touched.gu = false; describeEdit(); for (const c of $('ed-suggest').children) c.classList.toggle('chosen', c === chip); };
+    chip.onclick = () => {
+      clearTimeout(suggestTimer); lookup = heldSave = null;  // your choice stands over an answer still to come
+      $('ed-gu').value = option; touched.gu = false; filledFor.gu = $('ed-latin').value.trim();
+      describeEdit(); for (const c of $('ed-suggest').children) c.classList.toggle('chosen', c === chip);
+    };
     return chip;
   }));
 }
 function suggest(to) {
   clearTimeout(suggestTimer);
-  suggestTimer = setTimeout(async () => {
-    const text = to === 'gu' ? $('ed-latin').value : $('ed-gu').value, ticket = ++suggestTicket;
-    if (!text.trim()) { if (to === 'gu') $('ed-suggest').replaceChildren(); return; }
+  suggestTimer = setTimeout(() => fillFrom(to), 200);
+}
+// Ask what the box `to` ("gu" or "latin") should say for what the other one says now, and fill it in unless you typed in
+// it. Answers whether anything was found. An answer for text no longer there is dropped, and one on its way is shared.
+let lookup = null;  // { to, text, picked, answer }
+function fillFrom(to) {
+  clearTimeout(suggestTimer);
+  if (!sel) return null;
+  const source = $(to === 'gu' ? 'ed-latin' : 'ed-gu'), text = source.value.trim(), picked = sel;
+  if (!text) { if (to === 'gu') $('ed-suggest').replaceChildren(); return null; }
+  if (lookup && lookup.to === to && lookup.text === text && lookup.picked === picked) return lookup.answer;
+  const mine = lookup = { to, text, picked, answer: null };
+  mine.answer = (async () => {
     try {
-      const response = await fetch(`/api/transliterate?to=${to}&text=${encodeURIComponent(text)}`);
-      if (signedOut(response) || !response.ok || ticket !== suggestTicket || !sel) return;
-      const { options } = await response.json();
+      let options = [];
+      if (text.length <= RULE_LIMIT) {  // the server reads no further, and would answer for a part
+        const response = await fetch(`/api/transliterate?to=${to}&text=${encodeURIComponent(text)}`);
+        if (signedOut(response) || !response.ok) return false;
+        ({ options } = await response.json());
+      }
+      if (lookup !== mine || sel !== picked || source.value.trim() !== text) return false;
       if (to === 'gu') {
-        // A respelled Gujlish word usually still means the same Gujarati: keep it when the engine agrees.
+        // A respelled Gujlish word usually still means the same Gujarati: keep it when the engine agrees, or has no guess.
         const heard = bare(selectedText(false));
-        if (!touched.gu && options[0]) $('ed-gu').value = options.includes(heard) ? heard : options[0];
+        if (!touched.gu) $('ed-gu').value = options.includes(heard) || !options[0] ? heard : options[0];
         chips(options);
+        if (options[0]) $('ed-error').textContent = '';  // found after all
       } else if (!touched.latin && options[0]) $('ed-latin').value = options[0];
+      if (to === 'gu' || options[0]) filledFor[to] = text;
       describeEdit();
-    } catch { /* suggestions are optional */ }
-  }, 200);
+      return Boolean(options[0]);
+    } catch { return false; /* suggestions are optional */ }
+    finally { if (lookup === mine) lookup = null; }
+  })();
+  return mine.answer;
 }
 function describeEdit() {
   const heard = bare(selectedText(false)), correct = $('ed-gu').value.trim(), latin = $('ed-latin').value.trim();
@@ -1728,8 +1770,8 @@ function describeEdit() {
   $('ed-effect').textContent = correct && correct !== heard ? `Replaces “${heard}” with “${correct}”`
     : latin && latin !== heardLatin ? `Keeps the Gujarati and changes only the Gujlish spelling to “${latin}”` : '';
 }
-$('ed-latin').addEventListener('input', () => { touched.latin = true; describeEdit(); suggest('gu'); });
-$('ed-gu').addEventListener('input', () => { touched.gu = true; $('ed-suggest').replaceChildren(); describeEdit(); suggest('latin'); });
+$('ed-latin').addEventListener('input', () => { heldSave = null; touched.latin = true; describeEdit(); suggest('gu'); });
+$('ed-gu').addEventListener('input', () => { heldSave = null; touched.gu = true; $('ed-suggest').replaceChildren(); describeEdit(); suggest('latin'); });
 $('editor').addEventListener('submit', e => { e.preventDefault(); saveEdit(); });
 // Escape closes an open popover, else folds the pill, else closes the fixer. An open dialog handles its own.
 document.addEventListener('keydown', e => {
@@ -1739,8 +1781,40 @@ document.addEventListener('keydown', e => {
   else if (islandOpen) { setIsland(false); $('island-tap').focus(); }
   else if (sel) closeEditor(true);
 });
-function saveEdit() {
-  const correct = $('ed-gu').value.trim(), latin = $('ed-latin').value.trim(), heard = selectedText(false);
+// Gujlish saved before the Gujarati for it came waits for that, unless you press Cancel or change something. A word
+// picked meanwhile opens once the save is made.
+const LOOKUP_MS = 15000;  // as long as a sleeping site takes to answer
+let heldSave = null;  // { picked, next, lost }
+const saveWaits = () => Boolean(heldSave) && heldSave.picked === sel;
+async function saveEdit() {
+  const typed = $('ed-latin').value.trim();
+  if (touched.gu || !typed || filledFor.gu === typed) { makeEdit(); return; }
+  const talk = jobId, mine = heldSave = { picked: sel, next: null, lost: false };
+  $('ed-error').textContent = ''; $('ed-effect').textContent = `Finding the Gujarati for “${typed}”…`; watchLeaving();
+  const found = await Promise.race([fillFrom('gu'), sleep(LOOKUP_MS)]);
+  const stands = heldSave === mine;
+  if (stands) heldSave = null;
+  watchLeaving();
+  if (mine.lost) {
+    const reason = `“${typed}” wasn’t saved: the fixer closed before its Gujarati was found.`;
+    if (page === 'run' && jobId === talk) notice(reason);
+    else logActivity('fail', `Couldn’t save a fix in “${talkName(talk)}”`, talk, reason);
+  }
+  if (!stands) return;
+  if (!found) {
+    filledFor.gu = typed; describeEdit();  // saving again saves what the boxes show
+    $('ed-error').textContent = 'Couldn’t find the Gujarati for this. Check it, then save again.'; return;
+  }
+  makeEdit();
+  if (!mine.next || sel) return;
+  const { seg, start, end, suggestion, line } = mine.next, now = words(current.segments[seg].text);
+  const same = now.length === line.length && now.slice(start, end).join(' ') === line.slice(start, end).join(' ');
+  if (same) pick(seg, start, end, suggestion);  // else the save moved or changed those words: pick them again
+}
+function makeEdit() {
+  const correct = $('ed-gu').value.trim(), typed = $('ed-latin').value.trim(), heard = selectedText(false);
+  // Gujlish filled in for other words isn't sent: the server spells these, and the page shows "…" until then.
+  const latin = touched.latin || filledFor.latin === correct ? typed : '';
   if (!correct) { $('ed-error').textContent = 'Type the correct word.'; return; }
   const heardLatin = current.gujlish_tokens ? bare(selectedText(true)) : '';
   if (correct === bare(heard) && (!latin || latin === heardLatin)) { closeEditor(); return; }
@@ -1928,7 +2002,7 @@ function takeServer(talk) {
   }
   return said;
 }
-function pendingChanges() { let count = 0; for (const box of outbox.values()) count += box.waiting.length; return count; }
+function pendingChanges() { let count = saveWaits() ? 1 : 0; for (const box of outbox.values()) count += box.waiting.length; return count; }
 const pendingFor = id => Boolean(outbox.get(id) && outbox.get(id).waiting.length);
 // Changes on their way, or sent with no answer (the server may have saved them): the server's talk can't be shown yet.
 const unsureFor = id => Boolean(outbox.get(id) && (outbox.get(id).sending || outbox.get(id).lost));
