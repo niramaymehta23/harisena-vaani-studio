@@ -8,6 +8,7 @@ the answer carries the lines that changed. /edit and /dismiss answer as before."
 import io
 import json
 import os
+import pathlib
 import re
 import sys
 import tempfile
@@ -230,12 +231,21 @@ class Writes:
 
             return call
 
-        with (
+        watched = [
             patch("io.open", opened),
             patch("builtins.open", opened),
             patch("os.replace", moved(real_replace)),
             patch("os.rename", moved(real_rename)),
-        ):
+        ]
+        if accessor := getattr(pathlib, "_NormalAccessor", None):  # Python 3.10: Path keeps its own copies of these
+            watched += [
+                patch.object(accessor, "open", staticmethod(opened)),
+                patch.object(accessor, "replace", staticmethod(moved(real_replace))),
+                patch.object(accessor, "rename", staticmethod(moved(real_rename))),
+            ]
+        with ExitStack() as stack:
+            for change in watched:
+                stack.enter_context(change)
             yield self
 
 
